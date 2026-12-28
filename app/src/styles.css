@@ -27,6 +27,27 @@ main { max-width: 58rem; margin: 0 auto; padding: 1.25rem clamp(1rem, 5vw, 3rem)
 #status { min-height: 1.5em; margin: 0 0 0.75rem; color: #40564a; }
 #retry { margin-bottom: 1rem; }
 
+[role="status"][data-loading] {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+[role="status"][data-loading]::before {
+  content: "";
+  flex: none;
+  width: var(--loader-size, 1.5em);
+  aspect-ratio: 1;
+  background: url("./assets/stillkeep-loader.svg?no-inline") center / contain no-repeat;
+}
+
+#status[data-loading]:has(~ #access[hidden]):has(~ #workspace[hidden]) {
+  --loader-size: 5rem;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 70vh;
+}
+
 .panel, dialog {
   padding: clamp(1rem, 4vw, 2rem);
   border: 1px solid #d5d9d0;

@@ -77,6 +77,7 @@ let currentFolder: string | null = null;
 async function run(action: () => Promise<void>, progress: string, output: HTMLElement = status): Promise<boolean> {
   if (busy) return false;
   busy = accessControls.disabled = vaultControls.disabled = profileControls.disabled = retry.disabled = profileOpen.disabled = true;
+  output.setAttribute("data-loading", "");
   output.textContent = progress;
   try {
     await action();
@@ -89,6 +90,7 @@ async function run(action: () => Promise<void>, progress: string, output: HTMLEl
       : details?.message ?? (typeof error === "string" ? error : "The vault operation failed.");
     return false;
   } finally {
+    output.removeAttribute("data-loading");
     busy = accessControls.disabled = vaultControls.disabled = profileControls.disabled = retry.disabled = profileOpen.disabled = false;
   }
 }
@@ -135,6 +137,7 @@ function showWorkspace() {
 
 async function connect() {
   if (!isTauri()) {
+    status.removeAttribute("data-loading");
     status.textContent = "Open Stillkeep in the desktop app to access your vault.";
     return;
   }

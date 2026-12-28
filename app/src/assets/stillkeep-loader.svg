@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 310 310" width="310" height="310">
+  <title>Stillkeep loading</title>
+  <style>
+    .arc {
+      --fine: 6;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 32;
+      stroke-linecap: round;
+      stroke-dasharray: 100 110;
+      clip-path: url(#silhouette);
+      animation: draw 2.6s ease infinite, weight 2.6s ease infinite;
+    }
+    .dot {
+      fill: currentColor;
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: settle 2.6s ease infinite;
+    }
+    .teal > * { animation-delay: -80ms; }
+    @keyframes draw {
+      0% { stroke-dashoffset: 104; }
+      43%, 65% { stroke-dashoffset: 0; animation-timing-function: linear; }
+      98%, 100% { stroke-dashoffset: -104; }
+    }
+    @keyframes weight {
+      0%, 12%, 92%, 100% { stroke-width: var(--fine); }
+      46%, 62% { stroke-width: 32; }
+    }
+    @keyframes settle {
+      0%, 14%, 94%, 100% { transform: scale(.55); }
+      42%, 64% { transform: scale(1); }
+    }
+    @keyframes breathe {
+      50% { opacity: 0.7; }
+    }
+    @media (max-width: 32px) {
+      .arc { --fine: 13; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .arc, .dot { animation: none; }
+      .mark { animation: breathe 2.6s ease infinite; }
+    }
+  </style>
+  <defs>
+    <!-- Trim the moving pen stroke to the original interlocking tips. -->
+    <clipPath id="silhouette">
+      <path d="M87.5 92 A91.8 93.2 0 1 1 193 211.4 Q198 196.5 196.2 181.5
+               A64.2 65.2 0 1 0 122.5 82.5 Q104 84.5 87.5 92Z"/>
+    </clipPath>
+    <path id="line" pathLength="100" d="M183 199 A78 79.2 0 1 0 97.3 113"/>
+    <ellipse id="center" cx="175" cy="120" rx="24.1" ry="24.5"/>
+  </defs>
+  <g class="mark">
+    <g color="#ffc131">
+      <use class="arc" href="#line"/>
+      <use class="dot" href="#center"/>
+    </g>
+    <g class="teal" color="#24c8db" transform="rotate(180 155 155)">
+      <use class="arc" href="#line"/>
+      <use class="dot" href="#center"/>
+    </g>
+  </g>
+</svg>
