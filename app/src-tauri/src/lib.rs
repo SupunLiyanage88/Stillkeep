@@ -2,12 +2,16 @@ use std::path::{Path, PathBuf};
 
 use tauri_plugin_dialog::DialogExt;
 use tauri::{State, command, AppHandle};
+use tauri::ipc::Response;
 
 mod vault;
 
 // Re-export vault types for integration tests.
 pub use vault::{VaultManager, VaultState, VaultError};
-pub use vault::store::{VaultStore, Vault, FileInfo};
+pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo};
+
+// shortcut: previews buffer a file in memory, use streaming if larger media needs inline playback.
+const MEDIA_PREVIEW_LIMIT: usize = 128 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // App state
@@ -21,28 +25,27 @@ pub struct AppState {
 // Commands
 // ---------------------------------------------------------------------------
 
-#[command]
+#[command(async)]
 fn vault_status(state: State<AppState>) -> Result<StatusOut, VaultError> {
     let mgr = &state.manager;
-    let generation = mgr.state.lock().unwrap().generation();
+    let vault = mgr.state.lock().unwrap();
     Ok(StatusOut {
-        locked: !mgr.is_unlocked(),
-        generation,
+        exists: vault.is_unlocked() || mgr.vault_path().try_exists()?,
+        locked: !vault.is_unlocked(),
+        generation: vault.generation(),
     })
 }
 
-#[command]
+#[command(async)]
 fn vault_create(
     state: State<AppState>,
     passphrase: String,
     confirm: String,
 ) -> Result<CreateOut, VaultError> {
     let mgr = &state.manager;
-    {
-        let st = mgr.state.lock().unwrap();
-        if matches!(*st, VaultState::Unlocked(_)) {
-            return Err(VaultError::AlreadyUnlocked);
-        }
+    let vault = mgr.state.lock().unwrap();
+    if vault.is_unlocked() {
+        return Err(VaultError::AlreadyUnlocked);
     }
     if passphrase.is_empty() {
         return Err(VaultError::EmptyPassphrase);
@@ -54,12 +57,16 @@ fn vault_create(
     Ok(CreateOut { ok: true })
 }
 
-#[command]
+#[command(async)]
 fn vault_unlock(state: State<AppState>, passphrase: String) -> Result<UnlockOut, VaultError> {
     let mgr = &state.manager;
     let path = mgr.vault_path();
+    let mut state = mgr.state.lock().unwrap();
+    if state.is_unlocked() {
+        return Err(VaultError::AlreadyUnlocked);
+    }
 
-    if !path.exists() {
+    if !path.try_exists()? {
         return Err(VaultError::DamagedVault("No vault found at this location.".into()));
     }
 
@@ -72,17 +79,12 @@ fn vault_unlock(state: State<AppState>, passphrase: String) -> Result<UnlockOut,
     *generation_lock += 1;
     let generation = *generation_lock;
 
-    let vault = vault::store::Vault { store, generation };
-
-    {
-        let mut st = mgr.state.lock().unwrap();
-        *st = VaultState::Unlocked(vault);
-    }
+    *state = VaultState::Unlocked(vault::store::Vault { store, generation });
 
     Ok(UnlockOut { generation })
 }
 
-#[command]
+#[command(async)]
 fn vault_lock(state: State<AppState>) -> Result<LockOut, VaultError> {
     let mgr = &state.manager;
     let mut st = mgr.state.lock().unwrap();
@@ -96,7 +98,7 @@ fn vault_lock(state: State<AppState>) -> Result<LockOut, VaultError> {
     Ok(LockOut { ok: true })
 }
 
-#[command]
+#[command(async)]
 fn vault_change_passphrase(
     state: State<AppState>,
     old_passphrase: String,
@@ -119,7 +121,7 @@ fn vault_change_passphrase(
     Ok(ChangeOut { ok: true })
 }
 
-#[command]
+#[command(async)]
 fn vault_list(state: State<AppState>) -> Result<FileListOut, VaultError> {
     let mgr = &state.manager;
     let st = mgr.state.lock().unwrap();
@@ -128,12 +130,18 @@ fn vault_list(state: State<AppState>) -> Result<FileListOut, VaultError> {
         VaultState::Locked => return Err(VaultError::Locked),
     };
     let files = vault.list_files()?;
-    Ok(FileListOut { files })
+    let folders = vault.list_folders()?;
+    Ok(FileListOut { files, folders, media_preview_limit: MEDIA_PREVIEW_LIMIT })
 }
 
-#[command]
-fn vault_import(state: State<AppState>, app: AppHandle) -> Result<ImportOut, VaultError> {
+#[command(async)]
+fn vault_import(
+    state: State<AppState>,
+    app: AppHandle,
+    folder_id_hex: Option<String>,
+) -> Result<ImportOut, VaultError> {
     let mgr = &state.manager;
+    let folder_id = folder_id_hex.as_deref().map(hex_decode).transpose()?;
     let mut st = mgr.state.lock().unwrap();
     let vault = match &mut *st {
         VaultState::Unlocked(v) => v,
@@ -165,11 +173,58 @@ fn vault_import(state: State<AppState>, app: AppHandle) -> Result<ImportOut, Vau
     }
 
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("import").to_string();
-    let info = vault.import_file(&path, &file_name)?;
+    let info = vault.import_file_into(&path, &file_name, folder_id.as_deref())?;
     Ok(ImportOut { id: hex(&info.id), name: info.name })
 }
 
-#[command]
+#[command(async)]
+fn vault_create_folder(
+    state: State<AppState>,
+    parent_id_hex: Option<String>,
+    name: String,
+) -> Result<String, VaultError> {
+    let parent_id = parent_id_hex.as_deref().map(hex_decode).transpose()?;
+    edit_vault(&state, |vault| {
+        let id = vault.create_folder(parent_id.as_deref(), &name)?;
+        Ok(hex(&id))
+    })
+}
+
+#[command(async)]
+fn vault_move_file(
+    state: State<AppState>,
+    id_hex: String,
+    folder_id_hex: Option<String>,
+) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    let folder_id = folder_id_hex.as_deref().map(hex_decode).transpose()?;
+    edit_vault(&state, |vault| vault.move_file(&id, folder_id.as_deref()))
+}
+
+#[command(async)]
+fn vault_delete_file(state: State<AppState>, id_hex: String) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    edit_vault(&state, |vault| vault.delete_file(&id))
+}
+
+#[command(async)]
+fn vault_delete_folder(state: State<AppState>, id_hex: String) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    edit_vault(&state, |vault| vault.delete_folder(&id))
+}
+
+fn edit_vault<T>(
+    state: &AppState,
+    edit: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
+    let mut session = state.manager.state.lock().unwrap();
+    match &mut *session {
+        VaultState::Unlocked(vault) => edit(vault),
+        VaultState::Locked => Err(VaultError::Locked),
+    }
+}
+
+#[command(async)]
 fn vault_preview(state: State<AppState>, id_hex: String) -> Result<PreviewOut, VaultError> {
     let mgr = &state.manager;
     let id = hex_decode(&id_hex)?;
@@ -187,7 +242,18 @@ fn vault_preview(state: State<AppState>, id_hex: String) -> Result<PreviewOut, V
     Ok(PreviewOut { text: text_str })
 }
 
-#[command]
+#[command(async)]
+fn vault_media(state: State<AppState>, id_hex: String) -> Result<Response, VaultError> {
+    let id = hex_decode(&id_hex)?;
+    let state = state.manager.state.lock().unwrap();
+    let VaultState::Unlocked(vault) = &*state else {
+        return Err(VaultError::Locked);
+    };
+    let bytes = vault.read_media(&id, MEDIA_PREVIEW_LIMIT)?;
+    Ok(Response::new(bytes))
+}
+
+#[command(async)]
 fn vault_export(
     state: State<AppState>,
     app: AppHandle,
@@ -202,31 +268,15 @@ fn vault_export(
 
     let id = hex_decode(&id_hex)?;
 
-    // Suggested basename: sanitise the stored name, drop path separators, avoid
-    // colliding with the vault path.
-    let _suggested = {
-        let listing = vault.list_files()?;
-        let file = listing.iter().find(|f| f.id == id).ok_or(VaultError::FileNotFound)?;
-        let mut name = file.name.clone();
-        if name.is_empty() {
-            name.push_str("export");
-        }
-        let stem = name
-            .rsplit_once('.')
-            .map(|(stem, _)| stem.to_string())
-            .unwrap_or_else(|| name.clone());
-        let safe_stem: String = stem
-            .chars()
-            .filter(|c| !c.is_ascii_control() && *c != '/' && *c != '\\' && *c != '\0')
-            .collect();
-        let mut suggested = PathBuf::from(&safe_stem);
-        if suggested.as_path() == mgr.vault_path() {
-            suggested = PathBuf::from(format!("{}_export", safe_stem));
-        }
-        suggested
-    };
-
-    let file_dialog = app.dialog().file().blocking_save_file();
+    let file = vault.list_files()?.into_iter().find(|file| file.id == id)
+        .ok_or(VaultError::FileNotFound)?;
+    let name: String = file.name.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    let file_dialog = app.dialog().file()
+        .set_file_name(if name.is_empty() { "export" } else { name })
+        .blocking_save_file();
     let dest = match file_dialog {
         Some(f) => f.into_path().map_err(|e| VaultError::IoError(e.to_string()))?,
         None => return Err(VaultError::Cancelled),
@@ -247,7 +297,7 @@ fn vault_export(
     })
 }
 
-#[command]
+#[command(async)]
 fn vault_backup(state: State<AppState>, app: AppHandle) -> Result<BackupOut, VaultError> {
     let mgr = &state.manager;
     let mut st = mgr.state.lock().unwrap();
@@ -291,33 +341,27 @@ fn hex(bytes: &[u8]) -> String {
 
 fn hex_decode(hex: &str) -> Result<Vec<u8>, VaultError> {
     if hex.len() != 64 {
-        return Err(VaultError::InvalidData("File id must be 64 hex characters.".into()));
+        return Err(VaultError::InvalidData("Vault item ID must be 64 hex characters.".into()));
     }
     let mut bytes = Vec::with_capacity(32);
     for chunk in hex.as_bytes().chunks(2) {
         let byte = u8::from_str_radix(
             std::str::from_utf8(chunk)
-                .map_err(|_| VaultError::InvalidData("File id contains non-UTF-8 text.".into()))?,
+                .map_err(|_| VaultError::InvalidData("Vault item ID contains non-UTF-8 text.".into()))?,
             16,
         )
-        .map_err(|_| VaultError::InvalidData("File id contains invalid hex.".into()))?;
+        .map_err(|_| VaultError::InvalidData("Vault item ID contains invalid hex.".into()))?;
         bytes.push(byte);
     }
     Ok(bytes)
 }
 
-fn sidecar_paths(vault_path: &Path) -> Vec<PathBuf> {
-    let stem = vault_path
-        .file_stem()
-        .unwrap_or(std::ffi::OsStr::new("stillkeep"));
-    let parent = vault_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
-    let mut out = Vec::new();
-    for suffix in &["-wal", "-shm"] {
-        out.push(parent.join(format!("{}{}", stem.to_string_lossy(), suffix)));
-    }
-    out
+fn sidecar_paths(vault_path: &Path) -> [PathBuf; 3] {
+    ["-wal", "-shm", "-journal"].map(|suffix| {
+        let mut path = vault_path.as_os_str().to_owned();
+        path.push(suffix);
+        PathBuf::from(path)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +370,7 @@ fn sidecar_paths(vault_path: &Path) -> Vec<PathBuf> {
 
 #[derive(serde::Serialize)]
 pub struct StatusOut {
+    pub exists: bool,
     pub locked: bool,
     pub generation: Option<u64>,
 }
@@ -359,6 +404,8 @@ pub struct ImportOut {
 #[derive(serde::Serialize)]
 pub struct FileListOut {
     pub files: Vec<vault::store::FileInfo>,
+    pub folders: Vec<FolderInfo>,
+    pub media_preview_limit: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -400,7 +447,12 @@ pub fn run() {
             vault_change_passphrase,
             vault_list,
             vault_import,
+            vault_create_folder,
+            vault_move_file,
+            vault_delete_file,
+            vault_delete_folder,
             vault_preview,
+            vault_media,
             vault_export,
             vault_backup,
         ])

@@ -1,9 +1,13 @@
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use crate::vault::crypto;
 
 pub use crate::vault::VaultError as VaultError;
 
+mod organization;
+pub use organization::FolderInfo;
 
 
 pub struct VaultStore {
@@ -19,36 +23,38 @@ pub struct VaultStore {
 
 impl VaultStore {
     pub fn create(path: PathBuf, passphrase: &[u8]) -> Result<Self, VaultError> {
-        // Reject creating a vault over an existing database file so the user's
-        // vault is never silently overwritten.
-        if path.exists() {
-            return Err(VaultError::DamagedVault(
-                "a vault already exists at this path".into(),
-            ));
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
         }
-        let mut vault = Self::new(path.clone())?;
-        vault.init_header(passphrase)?;
-        // After init_header, the master key is wrapped and stored; derive the
-        // session keys from the (now-known) master key so the vault is ready to
-        // use immediately after creation.
-        let master_key_bytes = vault.master_key_bytes();
-        let master_key_key = crypto::SecretKey::new(master_key_bytes)?;
-        let stream_key = crypto::derive_stream_key(&master_key_key)?;
-        let secretstream_key_key = crypto::sodium::crypto_secretstream::xchacha20poly1305::Key::from_bytes(stream_key.as_array())
-            .map_err(|e| VaultError::SodiumError(e))?;
-        vault.master_key_key = master_key_key;
-        vault.secretstream_key_key = secretstream_key_key;
-        Ok(vault)
+        OpenOptions::new().write(true).create_new(true).open(&path).map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                VaultError::DamagedVault("a vault already exists at this path".into())
+            } else {
+                error.into()
+            }
+        })?;
+        let result = Self::new(path.clone()).and_then(|mut vault| {
+            vault.init_header(passphrase)?;
+            vault.init_organization()?;
+            Ok(vault)
+        });
+        if result.is_err() {
+            std::fs::remove_file(&path)?;
+        }
+        result
     }
 
     pub fn open(path: PathBuf, passphrase: &[u8]) -> Result<Self, VaultError> {
         let mut vault = Self::new(path)?;
         vault.unlock(passphrase)?;
+        vault.init_organization()?;
         Ok(vault)
     }
 
     fn new(path: PathBuf) -> Result<Self, VaultError> {
-        let conn = rusqlite::Connection::open(&path).map_err(|e| VaultError::IoError(e.to_string()))?;
+        let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|e| VaultError::IoError(e.to_string()))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             path,
             conn,
@@ -142,13 +148,13 @@ impl VaultStore {
 pub fn unlock_from_db(conn: &rusqlite::Connection, passphrase: &[u8]) -> Result<([u8; 32], [u8; 32], [u8; 16], u32, u32), VaultError> {
     let mut stmt = conn.prepare("SELECT vault_id, salt, kdf_opslimit, kdf_memlimit, wrap_nonce, wrapped_master_key FROM vault_header LIMIT 1").map_err(|e| VaultError::IoError(e.to_string()))?;
     let mut rows = stmt.query([]).map_err(|e| VaultError::IoError(e.to_string()))?;
-    let row = rows.next().map_err(|e| VaultError::IoError(e.to_string()))?;
-    let vault_id: Vec<u8> = row.expect("no header row").get(0).map_err(|e| VaultError::IoError(e.to_string()))?;
-    let salt: Vec<u8> = row.expect("no header row").get(1).map_err(|e| VaultError::IoError(e.to_string()))?;
-    let kdf_opslimit: i64 = row.expect("no header row").get(2).map_err(|e| VaultError::IoError(e.to_string()))?;
-    let kdf_memlimit: i64 = row.expect("no header row").get(3).map_err(|e| VaultError::IoError(e.to_string()))?;
-    let wrap_nonce: Vec<u8> = row.expect("no header row").get(4).map_err(|e| VaultError::IoError(e.to_string()))?;
-    let wrapped: Vec<u8> = row.expect("no header row").get(5).map_err(|e| VaultError::IoError(e.to_string()))?;
+    let row = rows.next()?.ok_or_else(|| VaultError::DamagedVault("Missing vault header.".into()))?;
+    let vault_id: Vec<u8> = row.get(0)?;
+    let salt: Vec<u8> = row.get(1)?;
+    let kdf_opslimit: i64 = row.get(2)?;
+    let kdf_memlimit: i64 = row.get(3)?;
+    let wrap_nonce: Vec<u8> = row.get(4)?;
+    let wrapped: Vec<u8> = row.get(5)?;
     if vault_id.len() != 32 || salt.len() != 16 || wrap_nonce.len() != 24 || wrapped.len() != 48 {
         return Err(VaultError::DamagedVault("bad header".into()));
     }
@@ -182,23 +188,30 @@ impl Vault {
 
     pub fn list_files(&self) -> Result<Vec<FileInfo>, VaultError> {
         let conn = &self.store.conn;
-        let mut stmt = conn.prepare("SELECT file_id, name_ciphertext, meta_ciphertext, stream_header FROM files ORDER BY file_id").map_err(|e| VaultError::IoError(e.to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT files.file_id, name_ciphertext, meta_ciphertext, folder_id
+             FROM files LEFT JOIN file_folders ON files.file_id = file_folders.file_id
+             ORDER BY files.file_id",
+        )?;
         let rows = stmt.query([]).map_err(|e| VaultError::IoError(e.to_string()))?;
-        let out: Vec<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)> = rows
+        let out = rows
             .mapped(|row| {
                 Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?,
                 ))
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| VaultError::DamagedVault(e.to_string()))?;
         let mut files = Vec::with_capacity(out.len());
-        for (file_id, name_nonce, meta_ciphertext, _stream_header) in out {
-            let file_id_arr: [u8; 16] = file_id[..16].try_into().map_err(|e: std::array::TryFromSliceError| VaultError::IoError(e.to_string()))?;
-            let name_nonce_arr: [u8; 24] = name_nonce[..24].try_into().map_err(|_| VaultError::IoError("bad name_nonce".into()))?;
+        for (file_id, name_nonce, meta_ciphertext, folder_id) in out {
+            if file_id.len() != 32 {
+                return Err(VaultError::FileCorrupt);
+            }
+            let file_id_arr: [u8; 16] = file_id[..16].try_into().map_err(|_| VaultError::FileCorrupt)?;
+            let name_nonce_arr: [u8; 24] = name_nonce.try_into().map_err(|_| VaultError::FileCorrupt)?;
             let _meta = crypto::decrypt_metadata(
                 self.store.master_key(),
                 &self.store.vault_id(),
@@ -209,6 +222,7 @@ impl Vault {
             files.push(FileInfo {
                 id: file_id.clone(),
                 name: _meta.name,
+                folder_id,
                 version: 1,
                 chunk_count: ((_meta.byte_count as usize + crypto::CHUNK_BLOCK_SIZE - 1) / crypto::CHUNK_BLOCK_SIZE) as u32,
                 stored_size: _meta.byte_count,
@@ -219,6 +233,15 @@ impl Vault {
     }
 
     pub fn import_file(&mut self, file_path: &Path, file_name: &str) -> Result<FileInfo, VaultError> {
+        self.import_file_into(file_path, file_name, None)
+    }
+
+    pub fn import_file_into(
+        &mut self,
+        file_path: &Path,
+        file_name: &str,
+        folder_id: Option<&[u8]>,
+    ) -> Result<FileInfo, VaultError> {
         let file_bytes = std::fs::read(file_path).map_err(|e| VaultError::IoError(e.to_string()))?;
         let file_id = crypto::random_bytes(32);
         let file_id_arr: [u8; 16] = file_id[..16].try_into().map_err(|_| VaultError::IoError("bad file_id".into()))?;
@@ -235,30 +258,34 @@ impl Vault {
         let mut push_state = crypto::init_stream_push(&stream_key)?;
         let stream_header = push_state.0;
         let chunk_aad = crypto::stream_aad(&self.store.vault_id(), &file_id_arr);
+        let transaction = self.store.conn.transaction()?;
         let mut chunk_seq = 0u64;
         let mut offset = 0usize;
         while offset < file_bytes.len() {
             let end = (offset + crypto::CHUNK_BLOCK_SIZE).min(file_bytes.len());
             let block = &file_bytes[offset..end];
             let ct = crypto::push_chunk(&mut push_state.1, block, &chunk_aad, crypto::TAG_MESSAGE)?;
-            store_chunk(&mut self.store, &file_id_arr, chunk_seq, &ct)?;
+            store_chunk(&transaction, &file_id_arr, chunk_seq, &ct)?;
             chunk_seq += 1;
             offset = end;
         }
         let final_ct = crypto::finalize_stream(&mut push_state.1, &chunk_aad)?;
-        store_chunk(&mut self.store, &file_id_arr, chunk_seq, &final_ct)?;
-        chunk_seq += 1;
-        let mut stmt = self.store.conn.prepare("INSERT INTO files (file_id, name_nonce, name_ciphertext, meta_ciphertext, stream_header) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(|e| VaultError::IoError(e.to_string()))?;
-        stmt.execute([
+        store_chunk(&transaction, &file_id_arr, chunk_seq, &final_ct)?;
+        transaction.execute("INSERT INTO files (file_id, name_nonce, name_ciphertext, meta_ciphertext, stream_header) VALUES (?1, ?2, ?3, ?4, ?5)", [
             &file_id as &dyn rusqlite::ToSql,
             &name_nonce as &dyn rusqlite::ToSql,
             &name_ciphertext.1 as &dyn rusqlite::ToSql,
             &meta_ciphertext as &dyn rusqlite::ToSql,
             &stream_header as &dyn rusqlite::ToSql,
-        ]).map_err(|e| VaultError::IoError(e.to_string()))?;
+        ])?;
+        if folder_id.is_some() {
+            organization::set_file_folder(&transaction, &file_id, folder_id)?;
+        }
+        transaction.commit()?;
         Ok(FileInfo {
             id: file_id,
             name: file_name.into(),
+            folder_id: folder_id.map(<[u8]>::to_vec),
             version: 1,
             chunk_count: ((file_bytes.len() as u64 + crypto::CHUNK_BLOCK_SIZE as u64 - 1) / crypto::CHUNK_BLOCK_SIZE as u64) as u32,
             stored_size: file_bytes.len() as u64,
@@ -267,8 +294,13 @@ impl Vault {
     }
 
     pub fn read_file(&self, file_id: &[u8]) -> Result<Vec<u8>, VaultError> {
+        self.read_media(file_id, usize::MAX)
+    }
+
+    pub fn read_media(&self, file_id: &[u8], limit: usize) -> Result<Vec<u8>, VaultError> {
         let conn = &self.store.conn;
-        let file_id_16: [u8; 16] = file_id[..16].try_into().map_err(|_| VaultError::InvalidData("bad file_id".into()))?;
+        let file_id_16: [u8; 16] = file_id.get(..16).and_then(|id| id.try_into().ok())
+            .ok_or_else(|| VaultError::InvalidData("bad file_id".into()))?;
         let mut stmt = conn.prepare("SELECT stream_header FROM files WHERE file_id = ?1").map_err(|e| VaultError::IoError(e.to_string()))?;
         let mut rows = stmt.query([&file_id as &dyn rusqlite::ToSql]).map_err(|e| VaultError::IoError(e.to_string()))?;
         let header: Vec<u8> = match rows.next().map_err(|e| VaultError::IoError(e.to_string()))? {
@@ -282,17 +314,22 @@ impl Vault {
         let mut out = Vec::new();
         let mut chunk_seq = 0u64;
         loop {
-            let ct = read_chunk(&self.store, &file_id_16, chunk_seq)?;
-            if ct.is_empty() { break; }
+            let ct = read_chunk(&self.store, &file_id_16, chunk_seq)?
+                .ok_or(VaultError::FileCorrupt)?;
             let (plaintext, tag) = crypto::pull_chunk(&mut pull_state, &ct, &chunk_aad)?;
-            out.extend_from_slice(&plaintext);
-            match tag {
-                crypto::TAG_FINAL => break,
-                _ => {}
+            if tag == crypto::TAG_FINAL {
+                if !plaintext.is_empty() || read_chunk(&self.store, &file_id_16, chunk_seq + 1)?.is_some() {
+                    return Err(VaultError::FileCorrupt);
+                }
+                return Ok(out);
             }
+            crypto::validate_data_tag(tag)?;
+            if plaintext.len() > limit - out.len() {
+                return Err(VaultError::PreviewUnavailable);
+            }
+            out.extend_from_slice(&plaintext);
             chunk_seq += 1;
         }
-        Ok(out)
     }
 
     pub fn preview_file(&self, file_id: &[u8]) -> Result<Option<Vec<u8>>, VaultError> {
@@ -306,7 +343,12 @@ impl Vault {
 
     pub fn export_file(&self, file_id: &[u8], out_path: &Path) -> Result<(), VaultError> {
         let data = self.read_file(file_id)?;
-        std::fs::write(out_path, &data).map_err(|e| VaultError::IoError(e.to_string()))?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(out_path)?;
+        if let Err(error) = file.write_all(&data).and_then(|()| file.sync_all()) {
+            drop(file);
+            std::fs::remove_file(out_path)?;
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -323,24 +365,25 @@ impl Vault {
 pub struct FileInfo {
     pub id: Vec<u8>,
     pub name: String,
+    pub folder_id: Option<Vec<u8>>,
     pub version: u32,
     pub chunk_count: u32,
     pub stored_size: u64,
     pub preview_cap: u64,
 }
 
-fn store_chunk(store: &mut VaultStore, file_id: &[u8; 16], seq: u64, data: &[u8]) -> Result<(), VaultError> {
-    let mut stmt = store.conn.prepare("INSERT INTO chunks (file_id, chunk_seq, ciphertext) VALUES (?1, ?2, ?3)").map_err(|e| VaultError::IoError(e.to_string()))?;
+fn store_chunk(conn: &rusqlite::Connection, file_id: &[u8; 16], seq: u64, data: &[u8]) -> Result<(), VaultError> {
+    let mut stmt = conn.prepare("INSERT INTO chunks (file_id, chunk_seq, ciphertext) VALUES (?1, ?2, ?3)").map_err(|e| VaultError::IoError(e.to_string()))?;
     stmt.execute([file_id as &dyn rusqlite::ToSql, &(seq as i64) as &dyn rusqlite::ToSql, &data as &dyn rusqlite::ToSql]).map_err(|e| VaultError::IoError(e.to_string()))?;
     Ok(())
 }
 
-fn read_chunk(store: &VaultStore, file_id: &[u8; 16], seq: u64) -> Result<Vec<u8>, VaultError> {
+fn read_chunk(store: &VaultStore, file_id: &[u8; 16], seq: u64) -> Result<Option<Vec<u8>>, VaultError> {
     let mut stmt = store.conn.prepare("SELECT ciphertext FROM chunks WHERE file_id = ?1 AND chunk_seq = ?2").map_err(|e| VaultError::IoError(e.to_string()))?;
     let mut rows = stmt.query([file_id as &dyn rusqlite::ToSql, &(seq as i64) as &dyn rusqlite::ToSql]).map_err(|e| VaultError::IoError(e.to_string()))?;
     match rows.next().map_err(|e| VaultError::IoError(e.to_string()))? {
-        Some(row) => row.get(0).map_err(|e| VaultError::IoError(e.to_string())),
-        None => Ok(Vec::new()),
+        Some(row) => row.get(0).map(Some).map_err(|e| VaultError::IoError(e.to_string())),
+        None => Ok(None),
     }
 }
 

@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
-use app_lib::{
-    FileInfo, Vault, VaultError, VaultManager, VaultState, VaultStore,
-};
+use app_lib::{Vault, VaultError, VaultManager, VaultState, VaultStore};
 
 fn temp_vault_path() -> PathBuf {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -20,6 +18,14 @@ fn passphrase() -> &'static [u8] {
 
 fn wrong_passphrase() -> &'static [u8] {
     b"wrong password entirely"
+}
+
+#[test]
+fn test_create_in_missing_app_data_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("app-data").join("stillkeep.db");
+    VaultStore::create(path.clone(), passphrase()).expect("create");
+    VaultStore::open(path, passphrase()).expect("reopen");
 }
 
 /// Create a brand-new vault and confirm it is unlocked and reports the right
@@ -161,11 +167,16 @@ fn test_import_and_export_round_trip() {
     std::fs::write(tmp.path(), original).expect("write");
     let info = vault.import_file(tmp.path(), "export-test.bin").expect("import");
 
-    let out = tempfile::NamedTempFile::new().expect("out tempfile");
-    vault.export_file(info.id.as_slice(), out.path()).expect("export");
+    let out_dir = tempfile::tempdir().expect("output directory");
+    let out = out_dir.path().join("copy.bin");
+    vault.export_file(info.id.as_slice(), &out).expect("export");
 
-    let exported = std::fs::read(out.path()).expect("read export");
+    let exported = std::fs::read(&out).expect("read export");
     assert_eq!(exported, original.as_slice());
+
+    std::fs::write(&out, b"existing file").expect("write existing file");
+    assert!(vault.export_file(info.id.as_slice(), &out).is_err());
+    assert_eq!(std::fs::read(&out).expect("read existing file"), b"existing file");
 }
 
 /// Preview a small text file returns the full text as UTF-8.
@@ -187,6 +198,41 @@ fn test_preview_small_text_file() {
     assert_eq!(preview.unwrap(), text.as_slice());
 }
 
+#[test]
+fn test_media_read_returns_exact_bytes_and_enforces_limit() {
+    let store = VaultStore::create(temp_vault_path(), passphrase()).expect("create");
+    let mut vault = Vault { store, generation: 1 };
+    let input = tempfile::NamedTempFile::new().expect("input");
+    let bytes = [0, 1, 127, 128, 255];
+    std::fs::write(input.path(), bytes).expect("write media bytes");
+    let file = vault.import_file(input.path(), "sample.png").expect("import");
+
+    assert_eq!(vault.read_media(&file.id, bytes.len()).unwrap(), bytes);
+    assert_eq!(
+        vault.read_media(&file.id, bytes.len() - 1),
+        Err(VaultError::PreviewUnavailable)
+    );
+    assert_eq!(vault.read_file(&file.id).unwrap(), bytes);
+}
+
+#[test]
+fn test_truncated_file_cannot_be_previewed_or_exported() {
+    let path = temp_vault_path();
+    let store = VaultStore::create(path.clone(), passphrase()).expect("create");
+    let mut vault = Vault { store, generation: 1 };
+    let input = tempfile::NamedTempFile::new().expect("input");
+    std::fs::write(input.path(), b"missing final record").expect("write input");
+    let info = vault.import_file(input.path(), "truncated.txt").expect("import");
+
+    let conn = rusqlite::Connection::open(path).expect("open test database");
+    conn.execute("DELETE FROM chunks WHERE chunk_seq = 1", []).expect("delete final record");
+    assert_eq!(vault.preview_file(&info.id), Err(VaultError::FileCorrupt));
+    let output_dir = tempfile::tempdir().expect("output directory");
+    let output = output_dir.path().join("copy.txt");
+    assert_eq!(vault.export_file(&info.id, &output), Err(VaultError::FileCorrupt));
+    assert!(!output.exists());
+}
+
 /// List files returns the imported file with the correct name and size.
 #[test]
 fn test_list_files_after_import() {
@@ -206,6 +252,75 @@ fn test_list_files_after_import() {
     assert_eq!(files[0].name, "list-test.txt");
     assert_eq!(files[0].stored_size, 9);
     assert_eq!(files[0].version, 1);
+}
+
+#[test]
+fn test_folders_organize_old_and_new_files_across_reopen() {
+    let path = temp_vault_path();
+    let input = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(input.path(), b"original").unwrap();
+    let store = VaultStore::create(path.clone(), passphrase()).unwrap();
+    let mut vault = Vault { store, generation: 1 };
+    let old_file = vault.import_file(input.path(), "old.txt").unwrap();
+    drop(vault);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE file_folders; DROP TABLE folders;").unwrap();
+    drop(db);
+    let store = VaultStore::open(path.clone(), passphrase()).unwrap();
+    let mut vault = Vault { store, generation: 2 };
+    assert_eq!(vault.list_files().unwrap()[0].folder_id, None);
+    assert!(vault.list_folders().unwrap().is_empty());
+
+    let parent = vault.create_folder(None, "Private projects").unwrap();
+    let child = vault.create_folder(Some(&parent), "Photos").unwrap();
+    assert!(vault.create_folder(Some(&parent), "Photos").is_err());
+    assert!(vault.move_file(&old_file.id, Some(&[9; 32])).is_err());
+    vault.move_file(&old_file.id, Some(&child)).unwrap();
+    let new_file = vault.import_file_into(input.path(), "new.txt", Some(&parent)).unwrap();
+    drop(vault);
+
+    let store = VaultStore::open(path.clone(), passphrase()).unwrap();
+    let mut vault = Vault { store, generation: 3 };
+    let folders = vault.list_folders().unwrap();
+    let child_folder = folders.iter().find(|folder| folder.id == child).unwrap();
+    assert_eq!(child_folder.parent_id, Some(parent.clone()));
+    assert_eq!(child_folder.name, "Photos");
+    let files = vault.list_files().unwrap();
+    assert_eq!(files.iter().find(|file| file.id == old_file.id).unwrap().folder_id, Some(child));
+    assert_eq!(files.iter().find(|file| file.id == new_file.id).unwrap().folder_id, Some(parent));
+    assert_eq!(vault.read_file(&old_file.id).unwrap(), b"original");
+
+    vault.move_file(&old_file.id, None).unwrap();
+    assert_eq!(vault.list_files().unwrap().into_iter().find(|file| file.id == old_file.id).unwrap().folder_id, None);
+    let database = std::fs::read(&path).unwrap();
+    assert!(!database.windows(b"Private projects".len()).any(|bytes| bytes == b"Private projects"));
+}
+
+#[test]
+fn test_delete_removes_only_selected_vault_data() {
+    let path = temp_vault_path();
+    let input = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(input.path(), b"keep the original").unwrap();
+    let store = VaultStore::create(path.clone(), passphrase()).unwrap();
+    let mut vault = Vault { store, generation: 1 };
+    let folder = vault.create_folder(None, "Collection").unwrap();
+    let child = vault.create_folder(Some(&folder), "Subfolder").unwrap();
+    let removed = vault.import_file_into(input.path(), "same.txt", Some(&child)).unwrap();
+    let kept = vault.import_file(input.path(), "same.txt").unwrap();
+
+    assert!(vault.delete_folder(&folder).is_err());
+    assert!(vault.delete_folder(&child).is_err());
+    vault.delete_file(&removed.id).unwrap();
+    assert_eq!(vault.read_file(&removed.id), Err(VaultError::FileNotFound));
+    assert_eq!(vault.read_file(&kept.id).unwrap(), b"keep the original");
+    assert_eq!(std::fs::read(input.path()).unwrap(), b"keep the original");
+    let db = rusqlite::Connection::open(path).unwrap();
+    let remaining: i64 = db.query_row("SELECT count(*) FROM chunks WHERE file_id = ?1", [&removed.id[..16]], |row| row.get(0)).unwrap();
+    assert_eq!(remaining, 0);
+    vault.delete_folder(&child).unwrap();
+    vault.delete_folder(&folder).unwrap();
+    assert!(vault.list_folders().unwrap().is_empty());
 }
 
 /// Changing the passphrase is a no-op placeholder in this build; it must not

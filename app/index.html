@@ -2,42 +2,106 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="/src/styles.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri App</title>
-    <script type="module" src="/src/main.ts" defer></script>
+    <title>Stillkeep</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <script type="module" src="/src/main.ts"></script>
   </head>
-
   <body>
-    <main class="container">
-      <h1>Welcome to Tauri</h1>
+    <header class="topbar">
+      <span class="wordmark">Stillkeep</span>
+      <span id="vault-state" class="vault-state">Connecting</span>
+    </header>
+    <main>
+      <p id="status" role="status">Checking vault…</p>
+      <button id="retry" type="button" hidden>Retry</button>
 
-      <div class="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/src/assets/vite.svg" class="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img
-            src="/src/assets/tauri.svg"
-            class="logo tauri"
-            alt="Tauri logo"
-          />
-        </a>
-        <a href="https://www.typescriptlang.org/docs" target="_blank">
-          <img
-            src="/src/assets/typescript.svg"
-            class="logo typescript"
-            alt="typescript logo"
-          />
-        </a>
-      </div>
-      <p>Click on the Tauri logo to learn more about the framework</p>
+      <section id="access" class="panel access" aria-labelledby="access-title" hidden>
+        <h1 id="access-title"></h1>
+        <p id="setup-help">Keep your passphrase somewhere safe. You’ll need it to open the vault.</p>
+        <form id="access-form">
+          <fieldset id="access-controls">
+            <label for="passphrase">Passphrase</label>
+            <input id="passphrase" type="password" required />
+            <div id="confirmation">
+              <label for="confirm">Confirm passphrase</label>
+              <input id="confirm" type="password" autocomplete="new-password" />
+            </div>
+            <button id="access-submit" class="primary" type="submit"></button>
+          </fieldset>
+        </form>
+      </section>
 
-      <form class="row" id="greet-form">
-        <input id="greet-input" placeholder="Enter a name..." />
-        <button type="submit">Greet</button>
-      </form>
-      <p id="greet-msg"></p>
+      <section id="workspace" class="panel" aria-labelledby="files-title" hidden>
+        <fieldset id="vault-controls">
+          <div class="section-heading">
+            <h1 id="files-title" tabindex="-1">Vault files</h1>
+            <div class="actions">
+              <button id="import" class="primary" type="button">Import file</button>
+              <button id="new-folder" type="button">New folder</button>
+              <button id="lock" type="button">Lock vault</button>
+            </div>
+          </div>
+          <div class="folder-bar">
+            <nav id="folder-path" aria-label="Current folder"></nav>
+            <button id="delete-folder" class="danger" type="button" hidden>Delete folder</button>
+          </div>
+          <ul id="folders" aria-label="Folders"></ul>
+          <p id="empty"></p>
+          <div id="files"></div>
+        </fieldset>
+      </section>
+
+      <dialog id="preview" aria-labelledby="preview-name">
+        <form class="section-heading" method="dialog">
+          <h2 id="preview-name"></h2>
+          <button type="submit" autofocus>Close</button>
+        </form>
+        <pre id="preview-text" tabindex="0"></pre>
+        <div id="preview-media"></div>
+      </dialog>
+
+      <dialog id="export-confirm" aria-labelledby="export-title">
+        <h2 id="export-title">Save an unencrypted copy?</h2>
+        <p>Anyone with access to the saved file can read it.</p>
+        <form class="actions" method="dialog">
+          <button type="button" value="cancel" autofocus>Cancel</button>
+          <button class="primary" value="save">Choose destination</button>
+        </form>
+      </dialog>
+
+      <dialog id="folder-create" class="action-dialog" aria-labelledby="create-folder-title">
+        <h2 id="create-folder-title">New folder</h2>
+        <form method="dialog">
+          <label for="folder-name">Folder name</label>
+          <input id="folder-name" required maxlength="255" autocomplete="off" autofocus />
+          <div class="actions">
+            <button type="button" value="cancel">Cancel</button>
+            <button class="primary" value="confirm">Create folder</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="file-move" class="action-dialog" aria-labelledby="move-file-title">
+        <h2 id="move-file-title">Move file</h2>
+        <form method="dialog">
+          <label for="move-destination">Destination folder</label>
+          <select id="move-destination" autofocus></select>
+          <div class="actions">
+            <button type="button" value="cancel">Cancel</button>
+            <button class="primary" value="confirm">Move file</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="delete-confirm" class="action-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+        <h2 id="delete-title"></h2>
+        <p id="delete-description"></p>
+        <form class="actions" method="dialog">
+          <button type="button" value="cancel" autofocus>Cancel</button>
+          <button class="danger" value="confirm" id="delete-submit"></button>
+        </form>
+      </dialog>
     </main>
   </body>
 </html>
