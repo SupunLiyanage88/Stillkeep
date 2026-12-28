@@ -352,7 +352,55 @@ impl Vault {
         Ok(())
     }
 
-    pub fn change_passphrase(&mut self, _old_passphrase: &[u8], _new_passphrase: &[u8]) -> Result<(), VaultError> {
+    /// Change the vault passphrase by re-authenticating with the current one and
+    /// atomically rewrapping the existing master key under a fresh salt and
+    /// nonce. The vault master key (and therefore all encrypted data) is unchanged.
+    pub fn change_passphrase(&mut self, old_passphrase: &[u8], new_passphrase: &[u8]) -> Result<(), VaultError> {
+        if new_passphrase.is_empty() {
+            return Err(VaultError::EmptyPassphrase);
+        }
+
+        // Re-authenticate against the stored header with the current passphrase.
+        let (master_key_bytes, vault_id, _old_salt, kdf_opslimit, kdf_memlimit) =
+            unlock_from_db(&self.store.conn, old_passphrase)?;
+        if master_key_bytes != *self.store.master_key().as_array() {
+            return Err(VaultError::IncorrectPassphrase);
+        }
+
+        // Rewrap the same master key with a fresh salt and nonce.
+        let new_salt_arr: [u8; 16] = crypto::random_bytes(16)
+            .try_into()
+            .map_err(|_| VaultError::IoError("bad salt".into()))?;
+        let new_wrap_key = crypto::derive_wrap_key(new_passphrase, &new_salt_arr)?;
+        let (new_wrapped, new_wrap_nonce) = crypto::wrap_master_key(
+            &master_key_bytes,
+            &new_wrap_key,
+            crypto::FORMAT_VERSION,
+            &vault_id,
+            &new_salt_arr,
+            kdf_opslimit,
+            kdf_memlimit,
+        )?;
+
+        let transaction = self.store.conn.transaction()?;
+        let updated = transaction.execute(
+            "UPDATE vault_header SET salt = ?1, wrap_nonce = ?2, wrapped_master_key = ?3",
+            [
+                &new_salt_arr as &dyn rusqlite::ToSql,
+                &new_wrap_nonce as &dyn rusqlite::ToSql,
+                &new_wrapped as &dyn rusqlite::ToSql,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(VaultError::DamagedVault(
+                "Expected exactly one vault header row.".into(),
+            ));
+        }
+        transaction.commit()?;
+
+        self.store.salt_key = new_salt_arr;
+        self.store.kdf_opslimit_key = kdf_opslimit;
+        self.store.kdf_memlimit_key = kdf_memlimit;
         Ok(())
     }
 

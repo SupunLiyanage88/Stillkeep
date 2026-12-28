@@ -323,10 +323,43 @@ fn test_delete_removes_only_selected_vault_data() {
     assert!(vault.list_folders().unwrap().is_empty());
 }
 
-/// Changing the passphrase is a no-op placeholder in this build; it must not
-/// error when called with matching passphrases.
+/// Changing the passphrase must rewrap the same master key: the old
+/// passphrase stops working, the new one opens the vault, and existing files
+/// remain readable.
 #[test]
-fn test_change_passphrase_placeholder() {
+fn test_change_passphrase_rewraps_master_key() {
+    let path = temp_vault_path();
+    let store = VaultStore::create(path.clone(), passphrase()).expect("create");
+    let master_before = store.master_key_bytes();
+    let mut vault = Vault {
+        store,
+        generation: 1,
+    };
+
+    let input = tempfile::NamedTempFile::new().expect("input");
+    std::fs::write(input.path(), b"still readable").expect("write");
+    let info = vault.import_file(input.path(), "note.txt").expect("import");
+
+    let new_passphrase = b"a brand new passphrase";
+    vault
+        .change_passphrase(passphrase(), new_passphrase)
+        .expect("change passphrase");
+
+    // The session stays usable after the change.
+    assert_eq!(vault.read_file(&info.id).unwrap(), b"still readable");
+    drop(vault);
+
+    assert_eq!(
+        VaultStore::open(path.clone(), passphrase()).err(),
+        Some(VaultError::IncorrectPassphrase)
+    );
+    let reopened = VaultStore::open(path, new_passphrase).expect("open with new passphrase");
+    assert_eq!(reopened.master_key_bytes(), master_before);
+}
+
+/// Re-authentication failure must leave the vault unchanged.
+#[test]
+fn test_change_passphrase_wrong_old_passphrase_leaves_vault_intact() {
     let path = temp_vault_path();
     let store = VaultStore::create(path.clone(), passphrase()).expect("create");
     let mut vault = Vault {
@@ -334,9 +367,21 @@ fn test_change_passphrase_placeholder() {
         generation: 1,
     };
 
-    vault
-        .change_passphrase(passphrase(), passphrase())
-        .expect("change_passphrase is a placeholder and must not error");
+    assert_eq!(
+        vault.change_passphrase(wrong_passphrase(), b"new passphrase"),
+        Err(VaultError::IncorrectPassphrase)
+    );
+    assert_eq!(
+        vault.change_passphrase(passphrase(), b""),
+        Err(VaultError::EmptyPassphrase)
+    );
+    drop(vault);
+
+    VaultStore::open(path.clone(), passphrase()).expect("old passphrase still works");
+    assert_eq!(
+        VaultStore::open(path, b"new passphrase").err(),
+        Some(VaultError::IncorrectPassphrase)
+    );
 }
 
 /// Backup is a no-op placeholder in this build; it must not error.

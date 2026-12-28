@@ -10,7 +10,10 @@
   <body>
     <header class="topbar">
       <span class="wordmark">Stillkeep</span>
-      <span id="vault-state" class="vault-state">Connecting</span>
+      <div class="topbar-actions">
+        <span id="vault-state" class="vault-state">Connecting</span>
+        <button id="profile-open" type="button" hidden>Profile</button>
+      </div>
     </header>
     <main>
       <p id="status" role="status">Checking vault…</p>
@@ -100,6 +103,31 @@
         <form class="actions" method="dialog">
           <button type="button" value="cancel" autofocus>Cancel</button>
           <button class="danger" value="confirm" id="delete-submit"></button>
+        </form>
+      </dialog>
+
+      <dialog id="profile" class="action-dialog profile-dialog" aria-labelledby="profile-title">
+        <form class="section-heading" method="dialog">
+          <h2 id="profile-title">Profile</h2>
+          <button type="submit" value="close" autofocus>Close</button>
+        </form>
+        <p class="profile-summary">Local vault <span class="badge">Unlocked</span></p>
+        <p>This vault is stored on this computer and unlocked for the current session.</p>
+        <h3>Change passphrase</h3>
+        <form id="change-passphrase-form">
+          <fieldset id="profile-controls">
+            <label for="current-passphrase">Current passphrase</label>
+            <input id="current-passphrase" type="password" autocomplete="current-password" required />
+            <label for="new-passphrase">New passphrase</label>
+            <input id="new-passphrase" type="password" autocomplete="new-password" required />
+            <label for="confirm-new-passphrase">Confirm new passphrase</label>
+            <input id="confirm-new-passphrase" type="password" autocomplete="new-password" required />
+            <p class="hint">Older backups still use the passphrase they were created with.</p>
+            <p id="profile-status" role="status" aria-live="polite"></p>
+            <div class="actions">
+              <button class="primary" type="submit">Change passphrase</button>
+            </div>
+          </fieldset>
         </form>
       </dialog>
     </main>

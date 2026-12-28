@@ -59,6 +59,14 @@ const previewName = element("preview-name");
 const previewText = element("preview-text");
 const previewMedia = element("preview-media");
 const exportConfirm = element<HTMLDialogElement>("export-confirm");
+const profileOpen = element<HTMLButtonElement>("profile-open");
+const profile = element<HTMLDialogElement>("profile");
+const changePassphraseForm = element<HTMLFormElement>("change-passphrase-form");
+const profileControls = element<HTMLFieldSetElement>("profile-controls");
+const currentPassphrase = element<HTMLInputElement>("current-passphrase");
+const newPassphrase = element<HTMLInputElement>("new-passphrase");
+const confirmNewPassphrase = element<HTMLInputElement>("confirm-new-passphrase");
+const profileStatus = element("profile-status");
 const numberFormat = new Intl.NumberFormat();
 let creating = false;
 let busy = false;
@@ -66,27 +74,35 @@ let thumbnails: AbortController | undefined;
 let releasePreview: (() => void) | undefined;
 let currentFolder: string | null = null;
 
-async function run(action: () => Promise<void>, progress: string): Promise<boolean> {
+async function run(action: () => Promise<void>, progress: string, output: HTMLElement = status): Promise<boolean> {
   if (busy) return false;
-  busy = accessControls.disabled = vaultControls.disabled = retry.disabled = true;
-  status.textContent = progress;
+  busy = accessControls.disabled = vaultControls.disabled = profileControls.disabled = retry.disabled = profileOpen.disabled = true;
+  output.textContent = progress;
   try {
     await action();
-    if (status.textContent === progress) status.textContent = "";
+    if (output.textContent === progress) output.textContent = "";
     return true;
   } catch (error) {
     const details = error as { kind?: string; message?: string } | null;
-    status.textContent = details?.kind === "cancelled"
+    output.textContent = details?.kind === "cancelled"
       ? ""
       : details?.message ?? (typeof error === "string" ? error : "The vault operation failed.");
     return false;
   } finally {
-    busy = accessControls.disabled = vaultControls.disabled = retry.disabled = false;
+    busy = accessControls.disabled = vaultControls.disabled = profileControls.disabled = retry.disabled = profileOpen.disabled = false;
   }
+}
+
+function resetProfile() {
+  changePassphraseForm.reset();
+  profileStatus.textContent = "";
 }
 
 function showAccess(exists: boolean) {
   creating = !exists;
+  profileOpen.hidden = true;
+  if (profile.open) profile.close();
+  resetProfile();
   workspace.hidden = true;
   thumbnails?.abort();
   thumbnails = undefined;
@@ -113,6 +129,7 @@ function showAccess(exists: boolean) {
 function showWorkspace() {
   access.hidden = true;
   workspace.hidden = false;
+  profileOpen.hidden = false;
   vaultState.textContent = "Unlocked";
 }
 
@@ -391,6 +408,38 @@ async function deleteItem(
 
 retry.addEventListener("click", () => void connect());
 preview.addEventListener("close", clearPreview);
+
+profileOpen.addEventListener("click", () => {
+  resetProfile();
+  profile.showModal();
+  currentPassphrase.focus();
+});
+
+profile.addEventListener("close", resetProfile);
+
+changePassphraseForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const oldSecret = currentPassphrase.value;
+  const newSecret = newPassphrase.value;
+  const confirmation = confirmNewPassphrase.value;
+  changePassphraseForm.reset();
+  const changed = await run(async () => {
+    if (newSecret !== confirmation) throw new Error("The new passphrases do not match.");
+    if (!newSecret) throw new Error("The new passphrase must not be empty.");
+    await invoke("vault_change_passphrase", {
+      oldPassphrase: oldSecret,
+      newPassphrase: newSecret,
+      confirm: confirmation,
+    });
+  }, "Changing passphrase…", profileStatus);
+  if (changed) {
+    profile.close();
+    status.textContent = "Passphrase changed. Use the new passphrase next time you unlock.";
+    profileOpen.focus();
+  } else {
+    currentPassphrase.focus();
+  }
+});
 
 accessForm.addEventListener("submit", async (event) => {
   event.preventDefault();

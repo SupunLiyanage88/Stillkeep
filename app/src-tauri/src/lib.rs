@@ -106,6 +106,9 @@ fn vault_change_passphrase(
     confirm: String,
 ) -> Result<ChangeOut, VaultError> {
     let mgr = &state.manager;
+    if old_passphrase.is_empty() || new_passphrase.is_empty() {
+        return Err(VaultError::EmptyPassphrase);
+    }
     if new_passphrase != confirm {
         return Err(VaultError::PassphraseMismatch);
     }
