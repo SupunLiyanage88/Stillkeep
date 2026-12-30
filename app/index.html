@@ -112,6 +112,37 @@
         <h3 data-icon="lock">Lock when you’re done</h3>
         <p>Choose Lock vault before you step away. Use your passphrase to open it again.</p>
       </dialog>
+      <dialog id="photos" aria-labelledby="photo-name">
+        <div id="photo-stage"></div>
+        <div class="photo-header photo-controls">
+          <h2 id="photo-name" aria-live="polite"></h2>
+          <span id="photo-count"></span>
+          <button id="photo-info" data-icon="info" aria-label="Photo information" aria-controls="photo-details" aria-expanded="false" title="Photo information (I)"></button>
+          <button id="photo-full" data-icon="fullscreen" aria-label="Enter fullscreen" title="Enter fullscreen (F)"></button>
+          <button id="photo-close" data-icon="close" aria-label="Close viewer" title="Close viewer (Esc)" autofocus></button>
+        </div>
+        <button id="photo-prev" class="photo-controls" data-icon="previous" aria-label="Previous photo" title="Previous photo (←)"></button>
+        <button id="photo-next" class="photo-controls" data-icon="next" aria-label="Next photo" title="Next photo (→)"></button>
+        <fieldset class="photo-tools photo-controls" aria-label="Photo tools">
+          <button id="photo-out" data-icon="minus" aria-label="Zoom out" title="Zoom out (−)"></button>
+          <output id="photo-zoom" aria-label="Zoom level"></output>
+          <button id="photo-in" data-icon="plus" aria-label="Zoom in" title="Zoom in (+)"></button>
+          <span></span>
+          <button id="photo-fit" data-icon="fit" aria-label="Fit to screen" title="Fit to screen (0)"></button>
+          <button id="photo-actual" aria-label="Actual size" title="Actual size (1)">1:1</button>
+          <span></span>
+          <button id="photo-left" data-icon="rotateLeft" aria-label="Rotate left" title="Rotate left (Shift+R)"></button>
+          <button id="photo-right" data-icon="rotateRight" aria-label="Rotate right" title="Rotate right (R)"></button>
+        </fieldset>
+        <dl id="photo-details" hidden>
+          <dt>File name</dt><dd id="photo-file"></dd>
+          <dt>Dimensions</dt><dd id="photo-dimensions"></dd>
+          <dt>Format</dt><dd id="photo-format"></dd>
+          <dt>File size</dt><dd id="photo-size"></dd>
+        </dl>
+        <div id="photo-message" role="status"></div>
+      </dialog>
+
       <dialog id="preview" aria-labelledby="preview-name">
         <form class="section-heading" method="dialog">
           <h2 id="preview-name"></h2>
@@ -140,6 +171,28 @@
             <button class="primary" value="confirm">Create folder</button>
           </div>
         </form>
+      </dialog>
+
+      <dialog id="import-progress" aria-labelledby="import-stage" aria-describedby="import-note" closedby="none">
+        <div class="transfer-heading">
+          <h2 id="import-stage" tabindex="-1" autofocus aria-live="polite"></h2>
+          <strong id="import-percent"></strong>
+        </div>
+        <progress id="import-total" aria-label="Overall import progress"></progress>
+        <div id="import-file" hidden>
+          <div class="transfer-heading">
+            <span id="import-kind"></span>
+            <strong id="import-name" dir="auto"></strong>
+          </div>
+          <progress id="import-current" aria-label="Current file progress"></progress>
+          <div class="transfer-heading">
+            <span id="import-bytes"></span>
+            <span id="import-file-percent"></span>
+          </div>
+          <div id="import-next">Up next <bdi></bdi></div>
+        </div>
+        <p id="import-note"></p>
+        <button id="import-cancel" type="button">Cancel import</button>
       </dialog>
 
       <dialog id="file-move" class="action-dialog" aria-labelledby="move-file-title">

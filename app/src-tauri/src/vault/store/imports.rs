@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::{Vault, VaultError, organization};
 
@@ -10,6 +11,32 @@ pub struct ImportSummary {
     pub folders: usize,
     pub skipped: usize,
 }
+
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "phase", rename_all = "lowercase")]
+pub enum ImportProgress {
+    Scanning { found: usize },
+    File {
+        index: usize,
+        total: usize,
+        name: String,
+        next: Option<String>,
+        bytes: u64,
+        size: u64,
+        completed_bytes: u64,
+        total_bytes: u64,
+    },
+    Saving,
+}
+
+struct PendingFile {
+    source: PathBuf,
+    name: String,
+    parent: Option<Vec<u8>>,
+    size: u64,
+}
+
+const UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 
 fn is_link(path: &Path, metadata: &fs::Metadata) -> bool {
     // Windows junctions can be directory reparse points without being symlinks.
@@ -49,6 +76,19 @@ impl Vault {
         paths: Vec<PathBuf>,
         destination: Option<&[u8]>,
     ) -> Result<ImportSummary, VaultError> {
+        self.import_with_progress(paths, destination, |_| Ok(()))
+    }
+
+    pub fn import_with_progress(
+        &mut self,
+        paths: Vec<PathBuf>,
+        destination: Option<&[u8]>,
+        mut report: impl FnMut(ImportProgress) -> Result<(), VaultError>,
+    ) -> Result<ImportSummary, VaultError> {
+        report(ImportProgress::Scanning { found: 0 })?;
+        let mut last_update = Instant::now();
+        let mut queue = Vec::new();
+        let mut total_bytes = 0u64;
         let vault_path = self.store.path.canonicalize()?;
         let private_dir = vault_path
             .parent()
@@ -72,6 +112,10 @@ impl Vault {
             .collect();
 
         while let Some((path, parent, source_parent)) = stack.pop() {
+            if last_update.elapsed() >= UPDATE_INTERVAL {
+                report(ImportProgress::Scanning { found: queue.len() })?;
+                last_update = Instant::now();
+            }
             let metadata = fs::symlink_metadata(&path)?;
             if is_link(&path, &metadata) || !(metadata.is_file() || metadata.is_dir()) {
                 summary.skipped += 1;
@@ -96,12 +140,52 @@ impl Vault {
                 summary.folders += 1;
                 for child in fs::read_dir(&source)? {
                     stack.push((child?.path(), Some(id.clone()), Some(source.clone())));
+                    if last_update.elapsed() >= UPDATE_INTERVAL {
+                        report(ImportProgress::Scanning { found: queue.len() })?;
+                        last_update = Instant::now();
+                    }
                 }
             } else {
-                self.insert_file(&source, name, parent.as_deref())?;
-                summary.files += 1;
+                total_bytes = total_bytes.saturating_add(metadata.len());
+                queue.push(PendingFile { source, name: name.to_owned(), parent, size: metadata.len() });
             }
         }
+        // Keep only metadata in the queue. Open and stream one file at a time.
+        let mut completed_bytes = 0u64;
+        for (index, file) in queue.iter().enumerate() {
+            let mut update = |bytes| report(ImportProgress::File {
+                index: index + 1,
+                total: queue.len(),
+                name: file.name.clone(),
+                next: queue.get(index + 1).map(|next| next.name.clone()),
+                bytes,
+                size: file.size,
+                completed_bytes,
+                total_bytes,
+            });
+            update(0)?;
+            // A queued path may have been replaced or redirected since scanning.
+            let metadata = fs::symlink_metadata(&file.source)?;
+            if !metadata.is_file() || is_link(&file.source, &metadata)
+                || file.source.canonicalize()? != file.source || metadata.len() != file.size
+            {
+                return Err(VaultError::IoError("A source file changed during import.".into()));
+            }
+            last_update = Instant::now();
+            let info = self.insert_file(&file.source, &file.name, file.parent.as_deref(), |bytes| {
+                if last_update.elapsed() >= UPDATE_INTERVAL || bytes == file.size {
+                    update(bytes)?;
+                    last_update = Instant::now();
+                }
+                Ok(())
+            })?;
+            if info.stored_size != file.size {
+                return Err(VaultError::IoError("A source file changed during import.".into()));
+            }
+            completed_bytes = completed_bytes.saturating_add(info.stored_size);
+            summary.files += 1;
+        }
+        report(ImportProgress::Saving)?;
         tx.commit()?;
         Ok(summary)
     }

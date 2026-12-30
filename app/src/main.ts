@@ -3,6 +3,8 @@ import { categories, fileType } from "./file-types";
 import { loadMedia, showThumbnails, type Thumbnail } from "./media";
 import { icon, type IconName } from "./icons";
 import { installDragDrop } from "./drag-drop";
+import { createPhotoViewer, type Photo } from "./photo-viewer";
+import { importBatch } from "./import-progress";
 
 interface VaultStatus {
   exists: boolean;
@@ -67,6 +69,7 @@ const preview = element<HTMLDialogElement>("preview");
 const previewName = element("preview-name");
 const previewText = element("preview-text");
 const previewMedia = element("preview-media");
+const photoViewer = createPhotoViewer();
 const exportConfirm = element<HTMLDialogElement>("export-confirm");
 const profileOpen = element<HTMLButtonElement>("profile-open");
 const profile = element<HTMLDialogElement>("profile");
@@ -210,6 +213,7 @@ function showAccess(exists: boolean) {
   workspace.hidden = true;
   clearLibrary();
   if (preview.open) preview.close();
+  photoViewer.close();
   clearPreview();
   accessForm.reset();
   accessForm.hidden = false;
@@ -331,7 +335,7 @@ function renderFolders(folders: Map<string, Folder>, selected: Folder | undefine
   deleteFolderButton.hidden = !selected;
   moveFolderButton.hidden = !selected;
   moveFolderButton.onclick = selected
-    ? () => void chooseMove("folder", selected.id, folders, selected.parentId, moveFolderButton)
+    ? () => void chooseMove("folder", selected.id, selected.name, folders, selected.parentId, moveFolderButton)
     : null;
   deleteFolderButton.onclick = selected
     ? () => void deleteItem("folder", selected.id, selected.name, deleteFolderButton, selected.parentId)
@@ -417,6 +421,7 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
   renderFolders(folders, selected);
   const cards = document.createDocumentFragment();
   const jobs: Thumbnail[] = [];
+  const gallery: (Photo & { card: HTMLElement })[] = [];
   const contents = listing.files.filter((file) => categoryFilter
     ? fileType(file.name).category === categoryFilter
     : (file.folder_id ? hex(file.folder_id) : null) === currentFolder);
@@ -446,6 +451,18 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
     const idHex = hex(file.id);
     const tooLarge = file.stored_size > listing.media_preview_limit;
     if (type.mime && !tooLarge) jobs.push({ target: thumbnail, idHex, mime: type.mime });
+    const photo = type.mime?.startsWith("image/") && !tooLarge
+      ? { idHex, mime: type.mime, name: file.name, size: formatSize(file.stored_size), card }
+      : undefined;
+    if (photo) gallery.push(photo);
+    const open = (opener: HTMLButtonElement) => {
+      if (photo) {
+        opener.focus();
+        photoViewer.open(gallery.filter((item) => !item.card.hidden), photo);
+      } else {
+        void openPreview(file, type, idHex, tooLarge, opener);
+      }
+    };
     view.type = more.type = "button";
     view.className = "file";
     view.dataset.kind = "file";
@@ -453,17 +470,17 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
     view.dataset.parent = parent ?? "";
     view.title = file.name;
     view.setAttribute("aria-label", "Preview: " + file.name);
-    view.onclick = () => void openPreview(file, type, idHex, tooLarge, view);
+    view.onclick = () => open(view);
     more.className = "more round";
     more.title = "File actions";
     more.setAttribute("aria-label", "Actions: " + file.name);
     more.append(icon("more"));
     more.onclick = () => {
       const actions = [
-        fileButton("Preview", "eye", file, () => void openPreview(file, type, idHex, tooLarge, more)),
+        fileButton("Preview", "eye", file, () => open(more)),
         fileButton("Save a copy", "save", file, () => void saveCopy(idHex, more)),
       ];
-      if (folders.size) actions.push(fileButton("Move", "folder", file, () => void chooseMove("file", idHex, folders, parent, more)));
+      if (folders.size) actions.push(fileButton("Move", "folder", file, () => void chooseMove("file", idHex, file.name, folders, parent, more)));
       const remove = fileButton("Delete", "trash", file, () => void deleteItem("file", idHex, file.name, more));
       remove.classList.add("danger");
       openActions(more, [...actions, remove]);
@@ -560,7 +577,7 @@ newFolderButton.addEventListener("click", async () => {
   newFolderButton.focus();
 });
 
-async function chooseMove(kind: "file" | "folder", idHex: string, folders: Map<string, Folder>, parent: string | null, opener: HTMLButtonElement) {
+async function chooseMove(kind: "file" | "folder", idHex: string, name: string, folders: Map<string, Folder>, parent: string | null, opener: HTMLButtonElement) {
   const options = Array.from(folders.values())
     .filter((folder) => folder.id !== parent)
     .filter((folder) => kind === "file" || !ancestors(folder, folders).some((entry) => entry.id === idHex))
@@ -574,22 +591,24 @@ async function chooseMove(kind: "file" | "folder", idHex: string, folders: Map<s
     showMessage("Create another folder first to move this folder.");
     return;
   }
-  element("move-file-title").lastChild!.textContent = "Move " + kind;
+  const heading = element("move-file-title").lastChild!;
+  heading.textContent = "Move “" + name + "”";
   fileMove.querySelector(".primary")!.textContent = "Move " + kind;
   moveDestination.replaceChildren(...options);
   const accepted = await dialogAccepted(fileMove);
+  heading.textContent = "Move " + kind;
   const folderIdHex = moveDestination.value || null;
   moveDestination.replaceChildren();
   if (!accepted) return;
-  await moveItem(kind, idHex, folderIdHex, opener);
+  await moveItem(kind, idHex, folderIdHex, name, opener);
 }
 
-async function moveItem(kind: "file" | "folder", idHex: string, folderIdHex: string | null, opener: HTMLElement = filesTitle) {
+async function moveItem(kind: "file" | "folder", idHex: string, folderIdHex: string | null, name: string, opener: HTMLElement = filesTitle) {
   const moved = await run(async () => {
     await invoke(kind === "file" ? "vault_move_file" : "vault_move_folder", { idHex, folderIdHex });
     await loadFiles();
-    showMessage(kind === "file" ? "File moved." : "Folder moved.");
-  }, "Moving " + kind + "…");
+    showMessage("Moved “" + name + "”.");
+  }, "Moving “" + name + "”…");
   (moved ? filesTitle : opener).focus();
 }
 
@@ -678,12 +697,18 @@ accessForm.addEventListener("submit", async (event) => {
   }
 });
 
-interface ImportSummary { files: number; folders: number; skipped: number }
-
 async function importItems(folderIdHex: string | null, pickFolder = false, dropId?: number) {
   await run(async () => {
-    const summary = await invoke<ImportSummary>("vault_import", { folderIdHex, pickFolder, dropId });
-    await loadFiles(folderIdHex, null);
+    const summary = await importBatch({ folderIdHex, pickFolder, dropId }, formatSize);
+    if (!summary) {
+      showMessage("Import canceled. No items were added.");
+      return;
+    }
+    try {
+      await loadFiles(folderIdHex, null);
+    } catch {
+      throw new Error("Import saved. Reopen the folder to refresh its contents.");
+    }
     const counts = [];
     if (summary.files) counts.push(summary.files + (summary.files === 1 ? " file" : " files"));
     if (summary.folders) counts.push(summary.folders + (summary.folders === 1 ? " folder" : " folders"));
@@ -726,7 +751,7 @@ const resetDrag = installDragDrop(workspace, {
     fileActions.hidePopover();
     void importItems(folder, false, id);
   },
-  move: (kind, id, folder) => void moveItem(kind, id, folder),
+  move: (kind, id, folder, name) => void moveItem(kind, id, folder, name),
   notify: showMessage,
 });
 

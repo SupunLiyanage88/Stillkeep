@@ -9,7 +9,7 @@ interface DropHandlers {
   available: () => boolean;
   current: () => { id: Destination; name: string };
   importDrop: (id: number, folder: Destination) => void;
-  move: (kind: ItemKind, id: string, folder: Destination) => void;
+  move: (kind: ItemKind, id: string, folder: Destination, name: string) => void;
   notify: (message: string) => void;
 }
 
@@ -85,6 +85,7 @@ export function installDragDrop(workspace: HTMLElement, handlers: DropHandlers) 
     if (!source) return;
     const id = source.dataset.item!;
     const kind = source.dataset.kind as ItemKind;
+    const name = source.closest<HTMLElement>("[data-name]")!.dataset.name!;
     const events = new AbortController();
     const options = { signal: events.signal };
     let dragging = false;
@@ -125,7 +126,7 @@ export function installDragDrop(workspace: HTMLElement, handlers: DropHandlers) 
         dragging = true;
         source.setPointerCapture(down.pointerId);
         source.classList.add("drag-source");
-        hint.textContent = source.closest<HTMLElement>("[data-name]")!.dataset.name!;
+        hint.textContent = name;
         hint.hidden = false;
         scrollAtEdge();
       }
@@ -143,7 +144,7 @@ export function installDragDrop(workspace: HTMLElement, handlers: DropHandlers) 
         window.addEventListener("click", suppress, { capture: true, once: true });
         window.setTimeout(() => window.removeEventListener("click", suppress, true), 0);
       }
-      if (target) handlers.move(kind, id, target.dataset.destination || null);
+      if (target) handlers.move(kind, id, target.dataset.destination || null, name);
     }, options);
     window.addEventListener("pointercancel", reset, options);
     window.addEventListener("blur", reset, options);

@@ -1,4 +1,4 @@
-use app_lib::{Vault, VaultStore};
+use app_lib::{ImportProgress, Vault, VaultError, VaultStore};
 use std::fs;
 use std::path::Path;
 
@@ -7,6 +7,69 @@ fn vault(root: &Path) -> Vault {
         store: VaultStore::create(root.join("private/vault.db"), b"test").unwrap(),
         generation: 1,
     }
+}
+
+#[test]
+fn reports_nested_files_in_order_with_byte_totals_before_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut vault = vault(root);
+    fs::create_dir(root.join("videos")).unwrap();
+    fs::write(root.join("videos/movie.mp4"), vec![7; 200_000]).unwrap();
+    fs::write(root.join("empty.txt"), []).unwrap();
+    let mut events = Vec::new();
+    let summary = vault.import_with_progress(
+        vec![root.join("videos"), root.join("empty.txt")], None, |progress| {
+            events.push(progress);
+            Ok(())
+        },
+    ).unwrap();
+    assert_eq!((summary.files, summary.folders), (2, 1));
+    assert!(matches!(events.first(), Some(ImportProgress::Scanning { found: 0 })));
+    assert!(matches!(events.last(), Some(ImportProgress::Saving)));
+    let mut seen = Vec::new();
+    for event in events {
+        if let ImportProgress::File { index, total, name, next, bytes, size, completed_bytes, total_bytes } = event {
+            assert_eq!((total, total_bytes), (2, 200_000));
+            if index == 1 {
+                assert_eq!(name, "movie.mp4");
+                assert_eq!(next.as_deref(), Some("empty.txt"));
+                assert_eq!((completed_bytes, size), (0, 200_000));
+            } else {
+                assert_eq!(name, "empty.txt");
+                assert!(next.is_none());
+                assert_eq!((completed_bytes, size), (200_000, 0));
+            }
+            seen.push((index, bytes));
+        }
+    }
+    assert_eq!(seen.first(), Some(&(1, 0)));
+    assert!(seen.contains(&(1, 200_000)));
+    assert_eq!(seen.last(), Some(&(2, 0)));
+    assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
+fn cancelling_during_a_file_rolls_back_prior_files_and_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut vault = vault(root);
+    fs::create_dir(root.join("photos")).unwrap();
+    fs::write(root.join("photos/a.jpg"), b"first").unwrap();
+    let movie = root.join("movie.mp4");
+    fs::write(&movie, vec![9; 200_000]).unwrap();
+    let paths = vec![root.join("photos"), movie.clone()];
+    let result = vault.import_with_progress(paths.clone(), None, |event| {
+        if matches!(event, ImportProgress::File { index: 2, bytes: 1.., .. }) {
+            return Err(VaultError::Cancelled);
+        }
+        Ok(())
+    });
+    assert!(matches!(result, Err(VaultError::Cancelled)));
+    assert!(vault.list_files().unwrap().is_empty());
+    assert!(vault.list_folders().unwrap().is_empty());
+    assert_eq!(fs::metadata(movie).unwrap().len(), 200_000);
+    assert_eq!(vault.import_paths(paths, None).unwrap().files, 2);
 }
 
 #[test]

@@ -8,7 +8,7 @@ pub use crate::vault::VaultError as VaultError;
 
 mod organization;
 mod imports;
-pub use imports::ImportSummary;
+pub use imports::{ImportProgress, ImportSummary};
 pub use organization::FolderInfo;
 
 
@@ -245,7 +245,7 @@ impl Vault {
         folder_id: Option<&[u8]>,
     ) -> Result<FileInfo, VaultError> {
         let transaction = self.store.conn.unchecked_transaction()?;
-        let info = self.insert_file(file_path, file_name, folder_id)?;
+        let info = self.insert_file(file_path, file_name, folder_id, |_| Ok(()))?;
         transaction.commit()?;
         Ok(info)
     }
@@ -256,6 +256,7 @@ impl Vault {
         file_path: &Path,
         file_name: &str,
         folder_id: Option<&[u8]>,
+        mut on_bytes: impl FnMut(u64) -> Result<(), VaultError>,
     ) -> Result<FileInfo, VaultError> {
         let mut source = std::fs::File::open(file_path)?;
         if !source.metadata()?.is_file() {
@@ -280,6 +281,7 @@ impl Vault {
             store_chunk(conn, &file_id_arr, chunk_seq, &ct)?;
             chunk_seq += 1;
             stored_size += len as u64;
+            on_bytes(stored_size)?;
         }
         let final_ct = crypto::finalize_stream(&mut push_state.1, &chunk_aad)?;
         store_chunk(conn, &file_id_arr, chunk_seq, &final_ct)?;

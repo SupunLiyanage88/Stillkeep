@@ -4,13 +4,13 @@ use std::time::Instant;
 
 use tauri_plugin_dialog::DialogExt;
 use tauri::{State, command, AppHandle, DragDropEvent, Emitter, Manager, WindowEvent};
-use tauri::ipc::Response;
+use tauri::ipc::{Channel, Response};
 
 mod vault;
 
 // Re-export vault types for integration tests.
 pub use vault::{VaultManager, VaultState, VaultError};
-pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo, ImportSummary};
+pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo, ImportProgress, ImportSummary};
 
 // shortcut: previews buffer a file in memory, use streaming if larger media needs inline playback.
 const MEDIA_PREVIEW_LIMIT: usize = 128 * 1024 * 1024;
@@ -22,6 +22,8 @@ const MEDIA_PREVIEW_LIMIT: usize = 128 * 1024 * 1024;
 pub struct AppState {
     pub manager: VaultManager,
     pending: Mutex<Option<PendingDrop>>,
+    // Independent of the vault lock, which is held for the entire batch.
+    active_import: Mutex<Option<u32>>,
 }
 
 // Only a native drop can authorize a batch. The renderer returns its one-use
@@ -179,6 +181,7 @@ fn vault_import(
     folder_id_hex: Option<String>,
     pick_folder: Option<bool>,
     drop_id: Option<u32>,
+    progress: Channel<ImportProgress>,
 ) -> Result<ImportSummary, VaultError> {
     let destination = folder_id_hex.as_deref().map(hex_decode).transpose()?;
     let generation = state.manager.state.lock().unwrap().generation().ok_or(VaultError::Locked)?;
@@ -204,8 +207,33 @@ fn vault_import(
         if vault.generation() != generation {
             return Err(VaultError::Locked);
         }
-        vault.import_paths(paths, destination.as_deref())
+        let id = progress.id();
+        *state.active_import.lock().unwrap() = Some(id);
+        let result = vault.import_with_progress(paths, destination.as_deref(), |event| {
+            {
+                let mut active = state.active_import.lock().unwrap();
+                if *active != Some(id) {
+                    return Err(VaultError::Cancelled);
+                }
+                if matches!(event, ImportProgress::Saving) {
+                    *active = None;
+                }
+            }
+            progress.send(event).map_err(|_| VaultError::Cancelled)
+        });
+        *state.active_import.lock().unwrap() = None;
+        result
     })
+}
+
+#[command]
+fn vault_cancel_import(state: State<AppState>, id: u32) -> bool {
+    let mut active = state.active_import.lock().unwrap();
+    if *active != Some(id) {
+        return false;
+    }
+    *active = None;
+    true
 }
 
 #[command(async)]
@@ -475,6 +503,7 @@ pub fn run() {
         .manage(AppState {
             manager: VaultManager::new(vault_path),
             pending: Mutex::new(None),
+            active_import: Mutex::new(None),
         })
         .on_window_event(handle_drop)
         .invoke_handler(tauri::generate_handler![
@@ -485,6 +514,7 @@ pub fn run() {
             vault_change_passphrase,
             vault_list,
             vault_import,
+            vault_cancel_import,
             vault_create_folder,
             vault_move_file,
             vault_move_folder,
