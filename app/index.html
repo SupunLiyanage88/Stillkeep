@@ -9,63 +9,120 @@
   </head>
   <body>
     <header class="topbar">
-      <span class="wordmark">Stillkeep</span>
-      <div class="topbar-actions">
-        <span id="vault-state" class="vault-state">Connecting</span>
-        <button id="profile-open" type="button" hidden>Profile</button>
+      <div class="wordmark">
+        <svg aria-hidden="true" viewBox="40 24 230 262" fill="currentColor">
+          <g id="brand-half">
+            <path d="M87.5 92 A91.8 93.2 0 1 1 193 211.4 Q198 196.5 196.2 181.5 A64.2 65.2 0 1 0 122.5 82.5 Q104 84.5 87.5 92Z"/>
+            <ellipse cx="175" cy="120" rx="24.1" ry="24.5"/>
+          </g>
+          <use href="#brand-half" transform="rotate(180 155 155)"/>
+        </svg>
+        Stillkeep
+      </div>
+      <div class="actions">
+        <span id="vault-state" class="chrome">Connecting</span>
+        <button id="lock" class="chrome" type="button" data-icon="lock" hidden>Lock vault</button>
+        <button id="appearance" class="round chrome" type="button" data-icon="moon" aria-label="Use dark appearance" title="Use dark appearance"></button>
+        <button id="profile-open" class="round chrome" type="button" data-icon="profile" aria-label="Profile" title="Profile" hidden></button>
       </div>
     </header>
     <main>
-      <p id="status" role="status" data-loading>Checking vault…</p>
-      <button id="retry" type="button" hidden>Retry</button>
+      <div id="feedback" class="glass">
+        <p id="status" role="status" data-loading>Checking vault…</p>
+        <button id="retry" type="button" hidden>Retry</button>
+        <button id="dismiss" type="button" data-icon="close" class="round" aria-label="Dismiss message"></button>
+      </div>
 
-      <section id="access" class="panel access" aria-labelledby="access-title" hidden>
-        <h1 id="access-title"></h1>
-        <p id="setup-help">Keep your passphrase somewhere safe. You’ll need it to open the vault.</p>
-        <form id="access-form">
+      <section id="access" class="glass" aria-labelledby="access-title" hidden>
+        <img class="lock-art" alt="" src="/src/assets/vault-lock.webp" width="100" height="100" />
+        <h1 id="access-title">Your private vault</h1>
+        <p id="setup-help">Open Stillkeep on your desktop to access your encrypted files.</p>
+        <form id="access-form" hidden>
           <fieldset id="access-controls">
-            <label for="passphrase">Passphrase</label>
-            <input id="passphrase" type="password" required />
+            <label class="sr-only" for="passphrase">Passphrase</label>
+            <input id="passphrase" placeholder="Passphrase" type="password" required />
             <div id="confirmation">
-              <label for="confirm">Confirm passphrase</label>
-              <input id="confirm" type="password" autocomplete="new-password" />
+              <label class="sr-only" for="confirm">Confirm passphrase</label>
+              <input id="confirm" placeholder="Confirm passphrase" type="password" autocomplete="new-password" />
             </div>
-            <button id="access-submit" class="primary" type="submit"></button>
+            <p id="access-status" role="status"></p>
+            <button id="access-submit" class="primary" type="submit"><span id="submit-label"></span><span data-icon="arrow"></span></button>
           </fieldset>
         </form>
+        <button id="guide-open" class="primary" type="button" hidden>How it works<span data-icon="arrow"></span></button>
       </section>
 
-      <section id="workspace" class="panel" aria-labelledby="files-title" hidden>
+      <section id="workspace" class="glass" aria-labelledby="files-title" hidden>
         <fieldset id="vault-controls">
-          <div class="section-heading">
-            <h1 id="files-title" tabindex="-1">Vault files</h1>
-            <div class="actions">
-              <button id="import" class="primary" type="button">Import file</button>
-              <button id="new-folder" type="button">New folder</button>
-              <button id="lock" type="button">Lock vault</button>
+          <aside>
+            <h2>Library</h2>
+            <nav id="library" aria-label="Library"></nav>
+            <p class="storage" data-icon="device"><span>On this device<small id="storage-size"></small></span></p>
+          </aside>
+          <div class="browser">
+            <div class="section-heading">
+              <h1 id="files-title" tabindex="-1">My vault</h1>
+              <div class="actions">
+                <button id="new-folder" type="button" data-icon="newFolder" title="New folder" aria-label="New folder"><span>New folder</span></button>
+                <div class="import-actions">
+                  <button id="import" class="primary" type="button" data-icon="plus">Import</button>
+                  <button id="import-options" class="primary" type="button" data-icon="down" title="Import files or folder" aria-label="Import files or folder"></button>
+                </div>
+              </div>
+            </div>
+            <div class="tools">
+              <label class="search" data-icon="search">
+                <input id="search" type="search" placeholder="Search folder" aria-label="Search this folder" autocomplete="off" spellcheck="false" />
+              </label>
+              <div class="switcher" role="group" aria-label="View">
+                <button id="grid" type="button" title="Grid view" aria-label="Grid view" aria-pressed="true" data-icon="grid"></button>
+                <button id="list" type="button" title="List view" aria-label="List view" aria-pressed="false" data-icon="list"></button>
+              </div>
+            </div>
+            <div class="folder-bar">
+              <nav id="folder-path" aria-label="Current folder"></nav>
+              <div class="actions">
+                <button id="move-folder" data-icon="folder" title="Move folder" aria-label="Move folder" type="button" hidden></button>
+                <button id="delete-folder" class="danger" data-icon="trash" title="Delete folder" aria-label="Delete folder" type="button" hidden></button>
+              </div>
+            </div>
+            <div id="contents">
+              <ul id="folders" aria-label="Folders"></ul>
+              <div id="empty" hidden>
+                <span class="empty-icon" data-icon="folder"></span>
+                <h2 id="empty-title"></h2>
+                <p id="empty-detail"></p>
+              </div>
+              <ul id="files" aria-label="Files"></ul>
             </div>
           </div>
-          <div class="folder-bar">
-            <nav id="folder-path" aria-label="Current folder"></nav>
-            <button id="delete-folder" class="danger" type="button" hidden>Delete folder</button>
-          </div>
-          <ul id="folders" aria-label="Folders"></ul>
-          <p id="empty"></p>
-          <div id="files"></div>
         </fieldset>
       </section>
+      <div id="file-actions" popover="auto" role="group" aria-label="File actions"></div>
 
+      <dialog id="guide" aria-labelledby="guide-title">
+        <form class="section-heading" method="dialog">
+          <h2 id="guide-title">Using Stillkeep</h2>
+          <button class="round" data-icon="close" aria-label="Close" autofocus></button>
+        </form>
+        <h3 data-icon="key">Create a vault</h3>
+        <p>In the desktop app, choose a passphrase and keep it somewhere safe. If you lose it, you lose access to your files.</p>
+        <h3 data-icon="folder">Import your files</h3>
+        <p>Drop files or folders into your unlocked vault. Stillkeep encrypts a copy on this computer and leaves the originals in place.</p>
+        <h3 data-icon="lock">Lock when you’re done</h3>
+        <p>Choose Lock vault before you step away. Use your passphrase to open it again.</p>
+      </dialog>
       <dialog id="preview" aria-labelledby="preview-name">
         <form class="section-heading" method="dialog">
           <h2 id="preview-name"></h2>
-          <button type="submit" autofocus>Close</button>
+          <button type="submit" class="round" aria-label="Close preview" data-icon="close" autofocus></button>
         </form>
         <pre id="preview-text" tabindex="0"></pre>
         <div id="preview-media"></div>
       </dialog>
 
       <dialog id="export-confirm" aria-labelledby="export-title">
-        <h2 id="export-title">Save an unencrypted copy?</h2>
+        <span class="alert-icon" data-icon="warning"></span><h2 id="export-title">Save an unencrypted copy?</h2>
         <p>Anyone with access to the saved file can read it.</p>
         <form class="actions" method="dialog">
           <button type="button" value="cancel" autofocus>Cancel</button>
@@ -74,7 +131,7 @@
       </dialog>
 
       <dialog id="folder-create" class="action-dialog" aria-labelledby="create-folder-title">
-        <h2 id="create-folder-title">New folder</h2>
+        <h2 data-icon="newFolder" id="create-folder-title">New folder</h2>
         <form method="dialog">
           <label for="folder-name">Folder name</label>
           <input id="folder-name" required maxlength="255" autocomplete="off" autofocus />
@@ -86,7 +143,7 @@
       </dialog>
 
       <dialog id="file-move" class="action-dialog" aria-labelledby="move-file-title">
-        <h2 id="move-file-title">Move file</h2>
+        <h2 data-icon="folder" id="move-file-title">Move file</h2>
         <form method="dialog">
           <label for="move-destination">Destination folder</label>
           <select id="move-destination" autofocus></select>
@@ -98,7 +155,7 @@
       </dialog>
 
       <dialog id="delete-confirm" class="action-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
-        <h2 id="delete-title"></h2>
+        <span class="alert-icon danger" data-icon="trash"></span><h2 id="delete-title"></h2>
         <p id="delete-description"></p>
         <form class="actions" method="dialog">
           <button type="button" value="cancel" autofocus>Cancel</button>
@@ -109,9 +166,9 @@
       <dialog id="profile" class="action-dialog profile-dialog" aria-labelledby="profile-title">
         <form class="section-heading" method="dialog">
           <h2 id="profile-title">Profile</h2>
-          <button type="submit" value="close" autofocus>Close</button>
+          <button type="submit" class="round" aria-label="Close profile" data-icon="close" value="close" autofocus></button>
         </form>
-        <p class="profile-summary">Local vault <span class="badge">Unlocked</span></p>
+        <p data-icon="vault" class="profile-summary">Local vault <span class="badge">Unlocked</span></p>
         <p>This vault is stored on this computer and unlocked for the current session.</p>
         <h3>Change passphrase</h3>
         <form id="change-passphrase-form">
@@ -131,5 +188,6 @@
         </form>
       </dialog>
     </main>
+    <footer data-icon="shield">Encrypted on this device</footer>
   </body>
 </html>

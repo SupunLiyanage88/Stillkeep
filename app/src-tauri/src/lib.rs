@@ -1,14 +1,16 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, atomic::{AtomicU32, Ordering}};
+use std::time::Instant;
 
 use tauri_plugin_dialog::DialogExt;
-use tauri::{State, command, AppHandle};
+use tauri::{State, command, AppHandle, DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri::ipc::Response;
 
 mod vault;
 
 // Re-export vault types for integration tests.
 pub use vault::{VaultManager, VaultState, VaultError};
-pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo};
+pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo, ImportSummary};
 
 // shortcut: previews buffer a file in memory, use streaming if larger media needs inline playback.
 const MEDIA_PREVIEW_LIMIT: usize = 128 * 1024 * 1024;
@@ -19,6 +21,38 @@ const MEDIA_PREVIEW_LIMIT: usize = 128 * 1024 * 1024;
 
 pub struct AppState {
     pub manager: VaultManager,
+    pending: Mutex<Option<PendingDrop>>,
+}
+
+// Only a native drop can authorize a batch. The renderer returns its one-use
+// ID and the vault destination, never a source path of its choosing.
+struct PendingDrop {
+    id: u32,
+    generation: u64,
+    created: Instant,
+    paths: Vec<PathBuf>,
+}
+
+fn handle_drop(window: &tauri::Window, event: &WindowEvent) {
+    let WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) = event else { return };
+    if window.label() != "main" || paths.is_empty() { return; }
+    let state = window.state::<AppState>();
+    // Never wait on a long vault operation from the window thread.
+    let Ok(session) = state.manager.state.try_lock() else {
+        let _ = window.emit_to("main", "vault-drop-busy", ());
+        return;
+    };
+    let Some(generation) = session.generation() else { return };
+    static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    *state.pending.lock().unwrap() = Some(PendingDrop {
+        id,
+        generation,
+        created: Instant::now(),
+        paths: paths.clone(),
+    });
+    drop(session);
+    let _ = window.emit_to("main", "vault-drop", (id, position.x, position.y));
 }
 
 // ---------------------------------------------------------------------------
@@ -93,6 +127,7 @@ fn vault_lock(state: State<AppState>) -> Result<LockOut, VaultError> {
         VaultState::Unlocked(_) => {
             // Dropping the Vault closes the database and zeroises the keys.
             *st = VaultState::Locked;
+            state.pending.lock().unwrap().take();
         }
     }
     Ok(LockOut { ok: true })
@@ -142,42 +177,46 @@ fn vault_import(
     state: State<AppState>,
     app: AppHandle,
     folder_id_hex: Option<String>,
-) -> Result<ImportOut, VaultError> {
-    let mgr = &state.manager;
-    let folder_id = folder_id_hex.as_deref().map(hex_decode).transpose()?;
-    let mut st = mgr.state.lock().unwrap();
-    let vault = match &mut *st {
-        VaultState::Unlocked(v) => v,
-        VaultState::Locked => return Err(VaultError::Locked),
-    };
-
-    let file_dialog = app.dialog().file().blocking_pick_file();
-    let path = match file_dialog {
-        Some(f) => f.into_path().map_err(|e| VaultError::IoError(e.to_string()))?,
-        None => return Err(VaultError::Cancelled),
-    };
-
-    // Reject the vault database and its WAL/-shm sidecars as import sources.
-    let vault_path = mgr.vault_path();
-    let sidecars = sidecar_paths(vault_path);
-    if path.as_path() == vault_path || sidecars.iter().any(|s| s.as_path() == path.as_path()) {
-        return Err(VaultError::IoError(
-            "Importing the vault database or its sidecars is not allowed.".into(),
-        ));
-    }
-
-    // Reject any other file under the vault directory (defensive).
-    if let Some(parent) = vault_path.parent() {
-        if path.starts_with(&parent) {
-            return Err(VaultError::IoError(
-                "Importing files from the vault directory is not allowed.".into(),
-            ));
+    pick_folder: Option<bool>,
+    drop_id: Option<u32>,
+) -> Result<ImportSummary, VaultError> {
+    let destination = folder_id_hex.as_deref().map(hex_decode).transpose()?;
+    let generation = state.manager.state.lock().unwrap().generation().ok_or(VaultError::Locked)?;
+    let paths = if let Some(id) = drop_id {
+        let mut pending = state.pending.lock().unwrap();
+        if !pending.as_ref().is_some_and(|drop| drop.id == id && drop.generation == generation
+            && drop.created.elapsed().as_secs() < 15) {
+            return Err(VaultError::IoError("Drop expired. Please drop the items again.".into()));
         }
-    }
+        pending.take().unwrap().paths
+    } else {
+        let dialog = app.dialog().file();
+        let selection = if pick_folder.unwrap_or(false) {
+            dialog.blocking_pick_folder().map(|path| vec![path])
+        } else {
+            dialog.blocking_pick_files()
+        };
+        selection.ok_or(VaultError::Cancelled)?.into_iter()
+            .map(|file| file.into_path().map_err(|e| VaultError::IoError(e.to_string())))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    edit_vault(&state, |vault| {
+        if vault.generation() != generation {
+            return Err(VaultError::Locked);
+        }
+        vault.import_paths(paths, destination.as_deref())
+    })
+}
 
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("import").to_string();
-    let info = vault.import_file_into(&path, &file_name, folder_id.as_deref())?;
-    Ok(ImportOut { id: hex(&info.id), name: info.name })
+#[command(async)]
+fn vault_move_folder(
+    state: State<AppState>,
+    id_hex: String,
+    folder_id_hex: Option<String>,
+) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    let parent = folder_id_hex.as_deref().map(hex_decode).transpose()?;
+    edit_vault(&state, |vault| vault.move_folder(&id, parent.as_deref()))
 }
 
 #[command(async)]
@@ -399,12 +438,6 @@ pub struct ChangeOut {
 }
 
 #[derive(serde::Serialize)]
-pub struct ImportOut {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(serde::Serialize)]
 pub struct FileListOut {
     pub files: Vec<vault::store::FileInfo>,
     pub folders: Vec<FolderInfo>,
@@ -441,7 +474,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             manager: VaultManager::new(vault_path),
+            pending: Mutex::new(None),
         })
+        .on_window_event(handle_drop)
         .invoke_handler(tauri::generate_handler![
             vault_status,
             vault_create,
@@ -452,6 +487,7 @@ pub fn run() {
             vault_import,
             vault_create_folder,
             vault_move_file,
+            vault_move_folder,
             vault_delete_file,
             vault_delete_folder,
             vault_preview,

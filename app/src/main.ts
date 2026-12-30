@@ -1,6 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { categories, fileType } from "./file-types";
 import { loadMedia, showThumbnails, type Thumbnail } from "./media";
+import { icon, type IconName } from "./icons";
+import { installDragDrop } from "./drag-drop";
 
 interface VaultStatus {
   exists: boolean;
@@ -31,12 +33,14 @@ function element<T extends HTMLElement>(id: string): T {
 }
 
 const status = element("status");
+const accessStatus = element("access-status");
 const vaultState = element("vault-state");
+const lockButton = element<HTMLButtonElement>("lock");
 const retry = element<HTMLButtonElement>("retry");
 const access = element("access");
 const accessForm = element<HTMLFormElement>("access-form");
 const accessControls = element<HTMLFieldSetElement>("access-controls");
-const accessSubmit = element<HTMLButtonElement>("access-submit");
+const submitLabel = element("submit-label");
 const passphrase = element<HTMLInputElement>("passphrase");
 const confirm = element<HTMLInputElement>("confirm");
 const workspace = element("workspace");
@@ -46,7 +50,12 @@ const empty = element("empty");
 const filesTitle = element("files-title");
 const folderPath = element("folder-path");
 const folderList = element("folders");
+const search = element<HTMLInputElement>("search");
+const library = element("library");
+const fileActions = element("file-actions");
+const contentsPanel = element("contents");
 const deleteFolderButton = element<HTMLButtonElement>("delete-folder");
+const moveFolderButton = element<HTMLButtonElement>("move-folder");
 const importButton = element<HTMLButtonElement>("import");
 const newFolderButton = element<HTMLButtonElement>("new-folder");
 const folderCreate = element<HTMLDialogElement>("folder-create");
@@ -73,10 +82,100 @@ let busy = false;
 let thumbnails: AbortController | undefined;
 let releasePreview: (() => void) | undefined;
 let currentFolder: string | null = null;
+type Category = (typeof categories)[number];
+let categoryFilter: Category | null = null;
+
+for (const node of document.querySelectorAll<HTMLElement>("[data-icon]")) {
+  node.prepend(icon(node.dataset.icon as IconName));
+}
+
+const appearance = element("appearance");
+appearance.addEventListener("click", () => {
+  const dark = document.documentElement.classList.toggle("dark");
+  appearance.replaceChildren(icon(dark ? "sun" : "moon"));
+  appearance.title = dark ? "Use light appearance" : "Use dark appearance";
+  appearance.setAttribute("aria-label", appearance.title);
+});
+
+element("guide-open").addEventListener("click", () => element<HTMLDialogElement>("guide").showModal());
+
+// Reset visibility with the form so the next session always starts masked.
+for (const input of document.querySelectorAll<HTMLInputElement>('input[type="password"]')) {
+  input.spellcheck = false;
+  input.autocapitalize = "off";
+  input.setAttribute("autocorrect", "off");
+  const field = document.createElement("div");
+  field.className = "secret";
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  const setVisible = (visible: boolean) => {
+    input.type = visible ? "text" : "password";
+    toggle.title = visible ? "Hide passphrase" : "Show passphrase";
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.replaceChildren(icon(visible ? "hidden" : "eye"));
+  };
+  input.before(field);
+  field.append(icon("key"), input, toggle);
+  toggle.addEventListener("click", () => setVisible(input.type === "password"));
+  input.form?.addEventListener("reset", () => setVisible(false));
+  setVisible(false);
+}
+
+for (const view of ["grid", "list"]) {
+  element(view).addEventListener("click", () => {
+    contentsPanel.classList.toggle("list", view === "list");
+    element("grid").setAttribute("aria-pressed", String(view === "grid"));
+    element("list").setAttribute("aria-pressed", String(view === "list"));
+    fileActions.hidePopover();
+  });
+}
+
+function clearLibrary() {
+  resetDrag();
+  thumbnails?.abort();
+  thumbnails = undefined;
+  fileActions.hidePopover();
+  fileActions.replaceChildren();
+  search.value = "";
+  categoryFilter = null;
+  library.replaceChildren();
+  element("storage-size").textContent = "";
+  filesTitle.textContent = "My vault";
+  files.replaceChildren();
+  folderList.replaceChildren();
+  folderPath.replaceChildren();
+  deleteFolderButton.hidden = true;
+  deleteFolderButton.onclick = null;
+  moveFolderButton.onclick = null;
+  moveFolderButton.hidden = true;
+  currentFolder = null;
+}
+
+let messageTimer: number | undefined;
+function showMessage(message: string) {
+  status.removeAttribute("data-error");
+  status.textContent = message;
+  messageTimer = window.setTimeout(() => { status.textContent = ""; }, 5500);
+}
+
+element("dismiss").addEventListener("click", () => {
+  status.textContent = "";
+  filesTitle.focus();
+});
+
+function setBusy(value: boolean) {
+  busy = value;
+  for (const control of [accessControls, vaultControls, profileControls, retry, profileOpen, lockButton]) {
+    control.disabled = value;
+  }
+}
 
 async function run(action: () => Promise<void>, progress: string, output: HTMLElement = status): Promise<boolean> {
   if (busy) return false;
-  busy = accessControls.disabled = vaultControls.disabled = profileControls.disabled = retry.disabled = profileOpen.disabled = true;
+  setBusy(true);
+  window.clearTimeout(messageTimer);
+  output.removeAttribute("data-error");
+  if (output !== status) status.textContent = "";
   output.setAttribute("data-loading", "");
   output.textContent = progress;
   try {
@@ -84,6 +183,7 @@ async function run(action: () => Promise<void>, progress: string, output: HTMLEl
     if (output.textContent === progress) output.textContent = "";
     return true;
   } catch (error) {
+    output.setAttribute("data-error", "");
     const details = error as { kind?: string; message?: string } | null;
     output.textContent = details?.kind === "cancelled"
       ? ""
@@ -91,7 +191,7 @@ async function run(action: () => Promise<void>, progress: string, output: HTMLEl
     return false;
   } finally {
     output.removeAttribute("data-loading");
-    busy = accessControls.disabled = vaultControls.disabled = profileControls.disabled = retry.disabled = profileOpen.disabled = false;
+    setBusy(false);
   }
 }
 
@@ -103,42 +203,45 @@ function resetProfile() {
 function showAccess(exists: boolean) {
   creating = !exists;
   profileOpen.hidden = true;
+  lockButton.hidden = true;
+  vaultState.hidden = false;
   if (profile.open) profile.close();
   resetProfile();
   workspace.hidden = true;
-  thumbnails?.abort();
-  thumbnails = undefined;
-  files.replaceChildren();
-  folderList.replaceChildren();
-  folderPath.replaceChildren();
-  deleteFolderButton.hidden = true;
-  deleteFolderButton.onclick = null;
-  currentFolder = null;
+  clearLibrary();
   if (preview.open) preview.close();
   clearPreview();
   accessForm.reset();
+  accessForm.hidden = false;
   access.hidden = false;
   element("access-title").textContent = creating ? "Create your vault" : "Unlock your vault";
-  element("setup-help").hidden = !creating;
+  element("setup-help").textContent = creating
+    ? "Choose a passphrase and keep it safe. If you lose it, you’ll lose access to your files."
+    : "Enter your passphrase to access your files.";
   element("confirmation").hidden = !creating;
   confirm.disabled = !creating;
   confirm.required = creating;
   passphrase.autocomplete = creating ? "new-password" : "current-password";
-  accessSubmit.textContent = creating ? "Create vault" : "Unlock vault";
-  vaultState.textContent = creating ? "Setup" : "Locked";
+  submitLabel.textContent = creating ? "Create vault" : "Unlock vault";
+  vaultState.replaceChildren(icon(creating ? "shield" : "lock"), creating ? "Setup" : "Locked");
 }
 
 function showWorkspace() {
   access.hidden = true;
   workspace.hidden = false;
   profileOpen.hidden = false;
-  vaultState.textContent = "Unlocked";
+  lockButton.hidden = false;
+  vaultState.hidden = true;
+  accessStatus.textContent = "";
 }
 
 async function connect() {
   if (!isTauri()) {
     status.removeAttribute("data-loading");
-    status.textContent = "Open Stillkeep in the desktop app to access your vault.";
+    status.textContent = "";
+    vaultState.replaceChildren(icon("device"), "Desktop app");
+    access.hidden = false;
+    element("guide-open").hidden = false;
     return;
   }
   retry.hidden = true;
@@ -156,12 +259,15 @@ async function connect() {
   else retry.focus();
 }
 
-function fileButton(label: string, file: VaultFile, action: () => void) {
+function fileButton(label: string, symbol: IconName, file: VaultFile, action: () => void) {
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = label;
+  button.append(icon(symbol), label);
   button.setAttribute("aria-label", label + ": " + file.name);
-  button.addEventListener("click", action);
+  button.addEventListener("click", () => {
+    fileActions.hidePopover();
+    action();
+  });
   return button;
 }
 
@@ -180,8 +286,8 @@ function ancestors(folder: Folder | undefined, folders: Map<string, Folder>) {
   return path;
 }
 
-async function navigate(folderId: string | null) {
-  const opened = await run(() => loadFiles(folderId), "Opening folder…");
+async function navigate(folderId: string | null, category: Category | null = null) {
+  const opened = await run(() => loadFiles(folderId, category), "Opening folder…");
   if (opened) filesTitle.focus();
 }
 
@@ -189,33 +295,114 @@ function folderButton(name: string, id: string | null) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = name;
+  button.dataset.destination = id ?? "";
+  button.dataset.destinationName = name;
   button.addEventListener("click", () => void navigate(id));
   return button;
 }
 
 function renderFolders(folders: Map<string, Folder>, selected: Folder | undefined) {
+  filesTitle.textContent = categoryFilter ?? selected?.name ?? "My vault";
+  newFolderButton.hidden = !!categoryFilter;
+  importButton.title = categoryFilter ? "Import files into My vault" : "Import files or drop files and folders here";
+  search.placeholder = categoryFilter ? "Search files" : "Search folder";
+  search.setAttribute("aria-label", categoryFilter ? "Search " + categoryFilter.toLowerCase() : "Search this folder");
   const path = [{ id: null, name: "Vault" }, ...ancestors(selected, folders)];
-  folderPath.replaceChildren(...path.map(({ id, name }) => {
+  folderPath.replaceChildren(...(selected ? path : []).map(({ id, name }) => {
     if (id !== currentFolder) return folderButton(name, id);
     const current = document.createElement("span");
     current.setAttribute("aria-current", "page");
     current.textContent = name;
     return current;
   }));
-  const children = Array.from(folders.values()).filter((folder) => folder.parentId === currentFolder);
+  const children = Array.from(folders.values()).filter((folder) => !categoryFilter && folder.parentId === currentFolder);
   children.sort((a, b) => a.name.localeCompare(b.name));
   folderList.replaceChildren(...children.map((folder) => {
     const item = document.createElement("li");
-    item.append(folderButton(folder.name, folder.id));
+    const button = folderButton(folder.name, folder.id);
+    button.dataset.kind = "folder";
+    button.dataset.item = folder.id;
+    button.dataset.parent = currentFolder ?? "";
+    button.prepend(icon("folder"));
+    item.dataset.name = folder.name;
+    item.append(button);
     return item;
   }));
   deleteFolderButton.hidden = !selected;
+  moveFolderButton.hidden = !selected;
+  moveFolderButton.onclick = selected
+    ? () => void chooseMove("folder", selected.id, folders, selected.parentId, moveFolderButton)
+    : null;
   deleteFolderButton.onclick = selected
     ? () => void deleteItem("folder", selected.id, selected.name, deleteFolderButton, selected.parentId)
     : null;
 }
 
-async function loadFiles(folderId = currentFolder) {
+function formatSize(bytes: number) {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  const unit = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(1, bytes)) / 3));
+  return (bytes / 1000 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[unit];
+}
+
+function renderLibrary(listing: VaultList) {
+  const counts = new Map<Category, number>();
+  let bytes = 0;
+  for (const file of listing.files) {
+    bytes += file.stored_size;
+    const { category } = fileType(file.name);
+    counts.set(category, (counts.get(category) ?? 0) + 1);
+  }
+  element("storage-size").textContent = formatSize(bytes) + " in vault";
+  library.replaceChildren();
+  for (const category of [null, ...categories]) {
+    const button = document.createElement("button");
+    const count = document.createElement("small");
+    button.type = "button";
+    count.textContent = numberFormat.format(category ? counts.get(category) ?? 0 : listing.files.length);
+    button.append(icon(category ?? "vault"), category ?? "My vault", count);
+    if (!category) {
+      button.dataset.destination = "";
+      button.dataset.destinationName = "My vault";
+    }
+    if (category === categoryFilter) button.setAttribute("aria-current", "page");
+    button.addEventListener("click", () => void navigate(null, category));
+    library.append(button);
+  }
+}
+
+function filterContents() {
+  const query = search.value.trim().toLocaleLowerCase();
+  let matches = 0;
+  for (const item of contentsPanel.querySelectorAll<HTMLElement>("[data-name]")) {
+    item.hidden = !item.dataset.name?.toLocaleLowerCase().includes(query);
+    if (!item.hidden) matches++;
+  }
+  empty.hidden = matches > 0;
+  element("empty-title").textContent = query ? "No results" : categoryFilter ? "No files in this category"
+    : currentFolder ? "This folder is empty" : "Your vault is empty";
+  element("empty-detail").textContent = query ? "Try a different name."
+    : "Drop files or folders here, or choose Import. Originals stay where they are.";
+  contentsPanel.scrollTop = 0;
+}
+
+search.addEventListener("input", filterContents);
+
+function openActions(opener: HTMLButtonElement, actions: HTMLButtonElement[]) {
+  fileActions.setAttribute("aria-label", opener.title);
+  fileActions.replaceChildren(...actions);
+  fileActions.showPopover({ source: opener });
+  const anchor = opener.getBoundingClientRect();
+  const { width, height } = fileActions.getBoundingClientRect();
+  fileActions.style.left = Math.max(8, anchor.right - width) + "px";
+  const top = anchor.bottom + height + 12 < window.innerHeight ? anchor.bottom + 4 : anchor.top - height - 4;
+  fileActions.style.top = Math.max(8, top) + "px";
+  actions[0].focus();
+}
+
+contentsPanel.addEventListener("scroll", () => fileActions.hidePopover());
+window.addEventListener("resize", () => fileActions.hidePopover());
+
+async function loadFiles(folderId = currentFolder, category: Category | null = categoryFilter) {
   thumbnails?.abort();
   const listing = await invoke<VaultList>("vault_list");
   const folders = new Map<string, Folder>();
@@ -225,10 +412,14 @@ async function loadFiles(folderId = currentFolder) {
   }
   const selected = folderId ? folders.get(folderId) : undefined;
   currentFolder = selected?.id ?? null;
+  categoryFilter = category;
+  renderLibrary(listing);
   renderFolders(folders, selected);
-  const groups = new Map(categories.map((category) => [category, document.createElement("ul")]));
+  const cards = document.createDocumentFragment();
   const jobs: Thumbnail[] = [];
-  const contents = listing.files.filter((file) => (file.folder_id ? hex(file.folder_id) : null) === currentFolder);
+  const contents = listing.files.filter((file) => categoryFilter
+    ? fileType(file.name).category === categoryFilter
+    : (file.folder_id ? hex(file.folder_id) : null) === currentFolder);
   for (const file of contents) {
     const type = fileType(file.name);
     const card = document.createElement("li");
@@ -237,47 +428,54 @@ async function loadFiles(folderId = currentFolder) {
     const details = document.createElement("div");
     const name = document.createElement("strong");
     const size = document.createElement("small");
-    const actions = document.createElement("div");
+    const view = document.createElement("button");
+    const more = document.createElement("button");
+    card.dataset.name = file.name;
+    card.dataset.category = type.category;
     thumbnail.className = "thumbnail";
     thumbnail.setAttribute("aria-hidden", "true");
     const dot = file.name.lastIndexOf(".");
     const extension = dot > 0 ? file.name.slice(dot + 1) : "";
     placeholder.textContent = /^[a-z0-9]{1,5}$/i.test(extension) ? extension.toUpperCase() : "File";
-    thumbnail.append(placeholder);
-    actions.className = "actions";
+    thumbnail.append(icon(type.category), placeholder);
     name.textContent = file.name;
-    size.textContent = numberFormat.format(file.stored_size) + " bytes";
+    const parent = file.folder_id ? hex(file.folder_id) : null;
+    const location = categoryFilter && parent ? folders.get(parent)?.name : null;
+    size.textContent = formatSize(file.stored_size) + (location ? " · " + location : "");
+    size.title = numberFormat.format(file.stored_size) + " bytes";
     const idHex = hex(file.id);
     const tooLarge = file.stored_size > listing.media_preview_limit;
     if (type.mime && !tooLarge) jobs.push({ target: thumbnail, idHex, mime: type.mime });
-    const previewButton = fileButton("Preview", file, () => void openPreview(file, type, idHex, tooLarge, previewButton));
-    const saveButton = fileButton("Save a copy", file, () => void saveCopy(idHex, saveButton));
-    const moveButton = fileButton("Move", file, () => void moveFile(idHex, folders, moveButton));
-    const deleteButton = fileButton("Delete", file, () => void deleteItem("file", idHex, file.name, deleteButton));
-    deleteButton.classList.add("danger");
+    view.type = more.type = "button";
+    view.className = "file";
+    view.dataset.kind = "file";
+    view.dataset.item = idHex;
+    view.dataset.parent = parent ?? "";
+    view.title = file.name;
+    view.setAttribute("aria-label", "Preview: " + file.name);
+    view.onclick = () => void openPreview(file, type, idHex, tooLarge, view);
+    more.className = "more round";
+    more.title = "File actions";
+    more.setAttribute("aria-label", "Actions: " + file.name);
+    more.append(icon("more"));
+    more.onclick = () => {
+      const actions = [
+        fileButton("Preview", "eye", file, () => void openPreview(file, type, idHex, tooLarge, more)),
+        fileButton("Save a copy", "save", file, () => void saveCopy(idHex, more)),
+      ];
+      if (folders.size) actions.push(fileButton("Move", "folder", file, () => void chooseMove("file", idHex, folders, parent, more)));
+      const remove = fileButton("Delete", "trash", file, () => void deleteItem("file", idHex, file.name, more));
+      remove.classList.add("danger");
+      openActions(more, [...actions, remove]);
+    };
     details.append(name, size);
-    actions.append(previewButton, saveButton);
-    if (folders.size > 0) actions.append(moveButton);
-    actions.append(deleteButton);
-    card.append(thumbnail, details, actions);
-    groups.get(type.category)?.append(card);
+    view.append(thumbnail, details);
+    card.append(view, more);
+    cards.append(card);
   }
-  const sections = [];
-  for (const [category, list] of groups) {
-    if (!list.childElementCount) continue;
-    const section = document.createElement("section");
-    const heading = document.createElement("h2");
-    heading.textContent = category;
-    heading.id = "files-" + category.toLowerCase();
-    section.setAttribute("aria-labelledby", heading.id);
-    section.append(heading, list);
-    sections.push(section);
-  }
-  files.replaceChildren(...sections);
-  empty.hidden = contents.length > 0 || folderList.childElementCount > 0;
-  empty.textContent = currentFolder
-    ? "This folder is empty."
-    : "Import a file to get started. The original stays where it is.";
+  files.replaceChildren(cards);
+  search.value = "";
+  filterContents();
   thumbnails = new AbortController();
   showThumbnails(jobs, thumbnails.signal);
 }
@@ -322,7 +520,7 @@ async function saveCopy(idHex: string, opener: HTMLButtonElement) {
   if (!await dialogAccepted(exportConfirm, "save")) return;
   await run(async () => {
     await invoke("vault_export", { idHex });
-    status.textContent = "Copy saved.";
+    showMessage("Copy saved.");
   }, "Saving a copy…");
   opener.focus();
 }
@@ -357,30 +555,41 @@ newFolderButton.addEventListener("click", async () => {
   await run(async () => {
     await invoke("vault_create_folder", { parentIdHex: currentFolder, name });
     await loadFiles();
-    status.textContent = "Folder created.";
+    showMessage("Folder created.");
   }, "Creating folder…");
   newFolderButton.focus();
 });
 
-async function moveFile(idHex: string, folders: Map<string, Folder>, opener: HTMLButtonElement) {
+async function chooseMove(kind: "file" | "folder", idHex: string, folders: Map<string, Folder>, parent: string | null, opener: HTMLButtonElement) {
   const options = Array.from(folders.values())
-    .filter((folder) => folder.id !== currentFolder)
+    .filter((folder) => folder.id !== parent)
+    .filter((folder) => kind === "file" || !ancestors(folder, folders).some((entry) => entry.id === idHex))
     .map((folder) => new Option(
       ["Vault", ...ancestors(folder, folders).map((entry) => entry.name)].join(" / "),
       folder.id,
     ));
   options.sort((a, b) => a.text.localeCompare(b.text));
-  if (currentFolder) options.unshift(new Option("Vault", ""));
+  if (parent) options.unshift(new Option("Vault", ""));
+  if (!options.length) {
+    showMessage("Create another folder first to move this folder.");
+    return;
+  }
+  element("move-file-title").lastChild!.textContent = "Move " + kind;
+  fileMove.querySelector(".primary")!.textContent = "Move " + kind;
   moveDestination.replaceChildren(...options);
   const accepted = await dialogAccepted(fileMove);
   const folderIdHex = moveDestination.value || null;
   moveDestination.replaceChildren();
   if (!accepted) return;
+  await moveItem(kind, idHex, folderIdHex, opener);
+}
+
+async function moveItem(kind: "file" | "folder", idHex: string, folderIdHex: string | null, opener: HTMLElement = filesTitle) {
   const moved = await run(async () => {
-    await invoke("vault_move_file", { idHex, folderIdHex });
+    await invoke(kind === "file" ? "vault_move_file" : "vault_move_folder", { idHex, folderIdHex });
     await loadFiles();
-    status.textContent = "File moved.";
-  }, "Moving file…");
+    showMessage(kind === "file" ? "File moved." : "Folder moved.");
+  }, "Moving " + kind + "…");
   (moved ? filesTitle : opener).focus();
 }
 
@@ -404,7 +613,7 @@ async function deleteItem(
   const deleted = await run(async () => {
     await invoke(kind === "file" ? "vault_delete_file" : "vault_delete_folder", { idHex });
     await loadFiles(parentId);
-    status.textContent = kind === "file" ? "File deleted." : "Folder deleted.";
+    showMessage(kind === "file" ? "File deleted." : "Folder deleted.");
   }, "Deleting " + kind + "…");
   (deleted ? filesTitle : opener).focus();
 }
@@ -437,7 +646,7 @@ changePassphraseForm.addEventListener("submit", async (event) => {
   }, "Changing passphrase…", profileStatus);
   if (changed) {
     profile.close();
-    status.textContent = "Passphrase changed. Use the new passphrase next time you unlock.";
+    showMessage("Passphrase changed. Use the new passphrase next time you unlock.");
     profileOpen.focus();
   } else {
     currentPassphrase.focus();
@@ -458,25 +667,49 @@ accessForm.addEventListener("submit", async (event) => {
     await invoke("vault_unlock", { passphrase: secret });
     showWorkspace();
     await loadFiles();
-  }, creating ? "Creating vault…" : "Unlocking vault…");
+  }, creating ? "Creating vault…" : "Unlocking vault…", accessStatus);
   if (opened) importButton.focus();
   else if (!access.hidden) passphrase.focus();
   else {
+    status.textContent = accessStatus.textContent;
+    accessStatus.textContent = "";
     retry.hidden = false;
     retry.focus();
   }
 });
 
-importButton.addEventListener("click", async () => {
+interface ImportSummary { files: number; folders: number; skipped: number }
+
+async function importItems(folderIdHex: string | null, pickFolder = false, dropId?: number) {
   await run(async () => {
-    await invoke("vault_import", { folderIdHex: currentFolder });
-    await loadFiles();
-    status.textContent = "File imported. The original stays where it is.";
-  }, "Importing file…");
+    const summary = await invoke<ImportSummary>("vault_import", { folderIdHex, pickFolder, dropId });
+    await loadFiles(folderIdHex, null);
+    const counts = [];
+    if (summary.files) counts.push(summary.files + (summary.files === 1 ? " file" : " files"));
+    if (summary.folders) counts.push(summary.folders + (summary.folders === 1 ? " folder" : " folders"));
+    const result = counts.length ? "Imported " + counts.join(" and ") + "." : "Nothing imported.";
+    showMessage(result + (summary.skipped ? " Skipped " + summary.skipped + " links or unsupported items." : " Originals stayed in place."));
+  }, "Importing…");
   importButton.focus();
+}
+
+importButton.addEventListener("click", () => void importItems(currentFolder));
+const importOptions = element<HTMLButtonElement>("import-options");
+importOptions.addEventListener("click", () => {
+  const actions = ["Import files", "Import folder"].map((label, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.append(icon(index ? "folder" : "Documents"), label);
+    button.onclick = () => {
+      fileActions.hidePopover();
+      void importItems(currentFolder, index === 1);
+    };
+    return button;
+  });
+  openActions(importOptions, actions);
 });
 
-element("lock").addEventListener("click", async () => {
+lockButton.addEventListener("click", async () => {
   const locked = await run(async () => {
     thumbnails?.abort();
     await invoke("vault_lock");
@@ -484,6 +717,17 @@ element("lock").addEventListener("click", async () => {
     showAccess(true);
   }, "Locking vault…");
   (locked ? passphrase : element("lock")).focus();
+});
+
+const resetDrag = installDragDrop(workspace, {
+  available: () => !busy && !workspace.hidden && !document.querySelector("dialog[open]"),
+  current: () => ({ id: currentFolder, name: currentFolder ? filesTitle.textContent! : "My vault" }),
+  importDrop: (id, folder) => {
+    fileActions.hidePopover();
+    void importItems(folder, false, id);
+  },
+  move: (kind, id, folder) => void moveItem(kind, id, folder),
+  notify: showMessage,
 });
 
 void connect();

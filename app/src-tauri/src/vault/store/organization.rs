@@ -40,6 +40,22 @@ impl Vault {
 
     pub fn create_folder(&mut self, parent_id: Option<&[u8]>, name: &str) -> Result<Vec<u8>, VaultError> {
         let name = name.trim();
+        let transaction = self.store.conn.unchecked_transaction()?;
+        if let Some(parent_id) = parent_id {
+            require_folder(&transaction, parent_id)?;
+        }
+        let folded_name = name.to_lowercase();
+        if self.list_folders()?.iter().any(|folder| {
+            folder.parent_id.as_deref() == parent_id && folder.name.to_lowercase() == folded_name
+        }) {
+            return Err(VaultError::InvalidData("A folder with that name already exists here.".into()));
+        }
+        let id = self.insert_folder(parent_id, name)?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    pub(super) fn insert_folder(&self, parent_id: Option<&[u8]>, name: &str) -> Result<Vec<u8>, VaultError> {
         if name.is_empty() || name == "." || name == ".." || name.len() > 255
             || name.chars().any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
         {
@@ -49,24 +65,41 @@ impl Vault {
         }
         let key = crypto::derive_metadata_key(self.store.master_key())?;
         let vault_id = *self.store.vault_id();
-        let transaction = self.store.conn.transaction()?;
-        if let Some(parent_id) = parent_id {
-            require_folder(&transaction, parent_id)?;
-        }
-        let folded_name = name.to_lowercase();
-        if read_folders(&transaction, &key, &vault_id)?.iter().any(|folder| {
-            folder.parent_id.as_deref() == parent_id && folder.name.to_lowercase() == folded_name
-        }) {
-            return Err(VaultError::InvalidData("A folder with that name already exists here.".into()));
-        }
         let id = crypto::random_bytes(32);
         let (ciphertext, nonce) = crypto::encrypt_metadata(&key, &vault_id, &metadata_id(&id)?, name, 0)?;
-        transaction.execute(
+        self.store.conn.execute(
             "INSERT INTO folders (folder_id, parent_id, name_nonce, name_ciphertext) VALUES (?1, ?2, ?3, ?4)",
             params![id, parent_id, nonce, ciphertext],
         )?;
-        transaction.commit()?;
         Ok(id)
+    }
+
+    pub fn move_folder(&mut self, id: &[u8], parent_id: Option<&[u8]>) -> Result<(), VaultError> {
+        let transaction = self.store.conn.unchecked_transaction()?;
+        let folders = self.list_folders()?;
+        let folder = folders.iter().find(|entry| entry.id == id)
+            .ok_or_else(|| VaultError::InvalidData("Folder not found in the vault.".into()))?;
+        if let Some(parent) = parent_id {
+            require_folder(&transaction, parent)?;
+            let cycle: bool = transaction.query_row(
+                "WITH RECURSIVE subtree(id) AS (
+                    SELECT ?1 UNION SELECT folder_id FROM folders JOIN subtree ON parent_id = subtree.id
+                ) SELECT EXISTS(SELECT 1 FROM subtree WHERE id = ?2)",
+                params![id, parent],
+                |row| row.get(0),
+            )?;
+            if cycle {
+                return Err(VaultError::InvalidData("A folder cannot be moved inside itself.".into()));
+            }
+        }
+        let name = folder.name.to_lowercase();
+        if folders.iter().any(|other| other.id != id && other.parent_id.as_deref() == parent_id
+            && other.name.to_lowercase() == name) {
+            return Err(VaultError::InvalidData("A folder with that name already exists here.".into()));
+        }
+        transaction.execute("UPDATE folders SET parent_id = ?1 WHERE folder_id = ?2", params![parent_id, id])?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn move_file(&mut self, file_id: &[u8], folder_id: Option<&[u8]>) -> Result<(), VaultError> {
@@ -145,7 +178,7 @@ fn metadata_id(id: &[u8]) -> Result<[u8; 16], VaultError> {
     Ok(short_id)
 }
 
-fn require_folder(conn: &Connection, id: &[u8]) -> Result<(), VaultError> {
+pub(super) fn require_folder(conn: &Connection, id: &[u8]) -> Result<(), VaultError> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM folders WHERE folder_id = ?1)",
         [id],

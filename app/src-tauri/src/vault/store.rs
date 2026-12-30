@@ -1,5 +1,5 @@
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::vault::crypto;
@@ -7,6 +7,8 @@ use crate::vault::crypto;
 pub use crate::vault::VaultError as VaultError;
 
 mod organization;
+mod imports;
+pub use imports::ImportSummary;
 pub use organization::FolderInfo;
 
 
@@ -242,53 +244,65 @@ impl Vault {
         file_name: &str,
         folder_id: Option<&[u8]>,
     ) -> Result<FileInfo, VaultError> {
-        let file_bytes = std::fs::read(file_path).map_err(|e| VaultError::IoError(e.to_string()))?;
+        let transaction = self.store.conn.unchecked_transaction()?;
+        let info = self.insert_file(file_path, file_name, folder_id)?;
+        transaction.commit()?;
+        Ok(info)
+    }
+
+    // The caller owns the transaction, which can include a whole directory tree.
+    fn insert_file(
+        &self,
+        file_path: &Path,
+        file_name: &str,
+        folder_id: Option<&[u8]>,
+    ) -> Result<FileInfo, VaultError> {
+        let mut source = std::fs::File::open(file_path)?;
+        if !source.metadata()?.is_file() {
+            return Err(VaultError::IoError("Only regular files can be imported.".into()));
+        }
         let file_id = crypto::random_bytes(32);
         let file_id_arr: [u8; 16] = file_id[..16].try_into().map_err(|_| VaultError::IoError("bad file_id".into()))?;
         let name_nonce = crypto::random_bytes(24);
-        let name_ciphertext = crypto::encrypt_metadata(
-            self.store.master_key(),
-            &self.store.vault_id(),
-            &file_id_arr,
-            file_name,
-            file_bytes.len() as u64,
-        )?;
-        let meta_ciphertext = name_ciphertext.0;
         let stream_key = crypto::derive_stream_key(self.store.master_key())?;
         let mut push_state = crypto::init_stream_push(&stream_key)?;
         let stream_header = push_state.0;
         let chunk_aad = crypto::stream_aad(&self.store.vault_id(), &file_id_arr);
-        let transaction = self.store.conn.transaction()?;
+        let conn = &self.store.conn;
         let mut chunk_seq = 0u64;
-        let mut offset = 0usize;
-        while offset < file_bytes.len() {
-            let end = (offset + crypto::CHUNK_BLOCK_SIZE).min(file_bytes.len());
-            let block = &file_bytes[offset..end];
-            let ct = crypto::push_chunk(&mut push_state.1, block, &chunk_aad, crypto::TAG_MESSAGE)?;
-            store_chunk(&transaction, &file_id_arr, chunk_seq, &ct)?;
+        let mut stored_size = 0;
+        let mut block = Vec::with_capacity(crypto::CHUNK_BLOCK_SIZE);
+        loop {
+            block.clear();
+            let len = (&mut source).take(crypto::CHUNK_BLOCK_SIZE as u64).read_to_end(&mut block)?;
+            if len == 0 { break; }
+            let ct = crypto::push_chunk(&mut push_state.1, &block, &chunk_aad, crypto::TAG_MESSAGE)?;
+            store_chunk(conn, &file_id_arr, chunk_seq, &ct)?;
             chunk_seq += 1;
-            offset = end;
+            stored_size += len as u64;
         }
         let final_ct = crypto::finalize_stream(&mut push_state.1, &chunk_aad)?;
-        store_chunk(&transaction, &file_id_arr, chunk_seq, &final_ct)?;
-        transaction.execute("INSERT INTO files (file_id, name_nonce, name_ciphertext, meta_ciphertext, stream_header) VALUES (?1, ?2, ?3, ?4, ?5)", [
+        store_chunk(conn, &file_id_arr, chunk_seq, &final_ct)?;
+        let (meta_ciphertext, nonce) = crypto::encrypt_metadata(
+            self.store.master_key(), self.store.vault_id(), &file_id_arr, file_name, stored_size,
+        )?;
+        conn.execute("INSERT INTO files (file_id, name_nonce, name_ciphertext, meta_ciphertext, stream_header) VALUES (?1, ?2, ?3, ?4, ?5)", [
             &file_id as &dyn rusqlite::ToSql,
             &name_nonce as &dyn rusqlite::ToSql,
-            &name_ciphertext.1 as &dyn rusqlite::ToSql,
+            &nonce as &dyn rusqlite::ToSql,
             &meta_ciphertext as &dyn rusqlite::ToSql,
             &stream_header as &dyn rusqlite::ToSql,
         ])?;
         if folder_id.is_some() {
-            organization::set_file_folder(&transaction, &file_id, folder_id)?;
+            organization::set_file_folder(conn, &file_id, folder_id)?;
         }
-        transaction.commit()?;
         Ok(FileInfo {
             id: file_id,
             name: file_name.into(),
             folder_id: folder_id.map(<[u8]>::to_vec),
             version: 1,
-            chunk_count: ((file_bytes.len() as u64 + crypto::CHUNK_BLOCK_SIZE as u64 - 1) / crypto::CHUNK_BLOCK_SIZE as u64) as u32,
-            stored_size: file_bytes.len() as u64,
+            chunk_count: chunk_seq as u32,
+            stored_size,
             preview_cap: crypto::TEXT_PREVIEW_MAX_BYTES as u64,
         })
     }
