@@ -386,6 +386,7 @@ function renderLibrary(listing: VaultList) {
     if (!category) {
       const profiles = document.createElement("button");
       profiles.type = "button";
+      profiles.dataset.noImport = "";
       const total = document.createElement("small");
       total.textContent = numberFormat.format(listing.profiles.length);
       profiles.append(icon("profile"), "Profiles", total);
