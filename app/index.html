@@ -23,7 +23,7 @@
         <span id="vault-state" class="chrome">Connecting</span>
         <button id="lock" class="chrome" type="button" data-icon="lock" hidden>Lock vault</button>
         <button id="appearance" class="round chrome" type="button" data-icon="moon" aria-label="Use dark appearance" title="Use dark appearance"></button>
-        <button id="profile-open" class="round chrome" type="button" data-icon="profile" aria-label="Profile" title="Profile" hidden></button>
+        <button id="profile-open" class="round chrome" type="button" data-icon="key" aria-label="Vault settings" title="Vault settings" hidden></button>
       </div>
     </header>
     <main>
@@ -64,7 +64,8 @@
               <h1 id="files-title" tabindex="-1">My vault</h1>
               <div class="actions">
                 <button id="new-folder" type="button" data-icon="newFolder" title="New folder" aria-label="New folder"><span>New folder</span></button>
-                <div class="import-actions">
+                <button id="new-profile" class="primary" type="button" data-icon="plus" hidden>New profile</button>
+                <div class="import-actions" id="import-actions">
                   <button id="import" class="primary" type="button" data-icon="plus">Import</button>
                   <button id="import-options" class="primary" type="button" data-icon="down" title="Import files or folder" aria-label="Import files or folder"></button>
                 </div>
@@ -87,6 +88,17 @@
               </div>
             </div>
             <div id="contents">
+              <ul id="profile-cards" aria-label="Profiles" hidden></ul>
+              <section id="profile-header" aria-label="Profile" hidden>
+                <div id="profile-art"></div>
+                <div class="profile-summary-row">
+                  <div id="profile-identity"></div>
+                  <div class="actions">
+                    <button type="button" id="edit-profile">Edit profile</button>
+                    <button type="button" id="delete-profile" class="round danger" data-icon="trash" title="Delete profile" aria-label="Delete profile"></button>
+                  </div>
+                </div>
+              </section>
               <ul id="folders" aria-label="Folders"></ul>
               <div id="empty" hidden>
                 <span class="empty-icon" data-icon="folder"></span>
@@ -216,10 +228,50 @@
         </form>
       </dialog>
 
+      <dialog id="profile-editor" aria-labelledby="editor-title">
+        <h2 id="editor-title"></h2>
+        <form method="dialog">
+          <fieldset>
+            <label for="profile-name">Profile name</label>
+            <input id="profile-name" required maxlength="255" autocomplete="off" autofocus />
+            <div class="photo-choice">
+              <span class="profile-avatar" id="avatar-preview" aria-hidden="true"></span>
+              <button type="button" id="choose-avatar">Profile picture</button>
+              <button type="button" id="clear-avatar" aria-label="Clear profile picture">Clear</button>
+            </div>
+            <div class="photo-choice">
+              <span class="profile-cover" id="cover-preview" aria-hidden="true"></span>
+              <button type="button" id="choose-cover">Cover photo</button>
+              <button type="button" id="clear-cover" aria-label="Clear cover photo">Clear</button>
+            </div>
+            <p class="hint">Choose optional photos from your vault.</p>
+            <p role="alert" data-error></p>
+            <div class="actions">
+              <button type="button" value="cancel">Cancel</button>
+              <button type="submit" class="primary">Save profile</button>
+            </div>
+          </fieldset>
+        </form>
+      </dialog>
+
+      <dialog id="vault-picker" aria-labelledby="picker-title">
+        <form method="dialog">
+          <h2 id="picker-title"></h2>
+          <input type="search" aria-label="Search vault" placeholder="Search vault" autocomplete="off" autofocus />
+          <div id="picker-items"></div>
+          <p id="picker-empty"></p>
+          <p role="alert" data-error></p>
+          <div class="actions">
+            <button type="button" value="cancel">Cancel</button>
+            <button type="submit" class="primary"></button>
+          </div>
+        </form>
+      </dialog>
+
       <dialog id="profile" class="action-dialog profile-dialog" aria-labelledby="profile-title">
         <form class="section-heading" method="dialog">
-          <h2 id="profile-title">Profile</h2>
-          <button type="submit" class="round" aria-label="Close profile" data-icon="close" value="close" autofocus></button>
+          <h2 id="profile-title">Vault settings</h2>
+          <button type="submit" class="round" aria-label="Close vault settings" data-icon="close" value="close" autofocus></button>
         </form>
         <p data-icon="vault" class="profile-summary">Local vault <span class="badge">Unlocked</span></p>
         <p>This vault is stored on this computer and unlocked for the current session.</p>

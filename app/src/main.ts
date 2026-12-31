@@ -5,6 +5,8 @@ import { icon, type IconName } from "./icons";
 import { installDragDrop } from "./drag-drop";
 import { createPhotoViewer, type Photo } from "./photo-viewer";
 import { importBatch } from "./import-progress";
+import { hex, type ProfileInfo, type ProfileView } from "./profiles";
+import { editProfile, profileCards, renderProfileHeader, type VaultChoices } from "./profile-ui";
 
 interface VaultStatus {
   exists: boolean;
@@ -21,6 +23,7 @@ interface VaultFile {
 interface VaultList {
   files: VaultFile[];
   folders: { id: number[]; parent_id: number[] | null; name: string }[];
+  profiles: ProfileInfo[];
 }
 
 interface Folder {
@@ -86,6 +89,12 @@ let releasePreview: (() => void) | undefined;
 let currentFolder: string | null = null;
 type Category = (typeof categories)[number];
 let categoryFilter: Category | null = null;
+let profileView: ProfileView = null;
+const newProfile = element<HTMLButtonElement>("new-profile");
+const editProfileButton = element<HTMLButtonElement>("edit-profile");
+const deleteProfileButton = element<HTMLButtonElement>("delete-profile");
+const profileGrid = element("profile-cards");
+const profileHeader = element("profile-header");
 
 for (const node of document.querySelectorAll<HTMLElement>("[data-icon]")) {
   node.prepend(icon(node.dataset.icon as IconName));
@@ -134,6 +143,11 @@ for (const view of ["grid", "list"]) {
 
 function clearLibrary() {
   resetDrag();
+  resetProfileView();
+  for (const id of ["vault-picker", "profile-editor"]) {
+    const dialog = element<HTMLDialogElement>(id);
+    if (dialog.open) dialog.close();
+  }
   thumbnails?.abort();
   thumbnails = undefined;
   fileActions.hidePopover();
@@ -274,10 +288,6 @@ function fileButton(label: string, symbol: IconName, file: VaultFile, action: ()
   return button;
 }
 
-function hex(id: number[]): string {
-  return id.map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function ancestors(folder: Folder | undefined, folders: Map<string, Folder>) {
   const path: Folder[] = [];
   const seen = new Set<string>();
@@ -367,9 +377,19 @@ function renderLibrary(listing: VaultList) {
       button.dataset.destination = "";
       button.dataset.destinationName = "My vault";
     }
-    if (category === categoryFilter) button.setAttribute("aria-current", "page");
+    if (!profileView && category === categoryFilter) button.setAttribute("aria-current", "page");
     button.addEventListener("click", () => void navigate(null, category));
     library.append(button);
+    if (!category) {
+      const profiles = document.createElement("button");
+      profiles.type = "button";
+      const total = document.createElement("small");
+      total.textContent = numberFormat.format(listing.profiles.length);
+      profiles.append(icon("profile"), "Profiles", total);
+      if (profileView) profiles.setAttribute("aria-current", "page");
+      profiles.onclick = () => void navigateProfiles();
+      library.append(profiles);
+    }
   }
 }
 
@@ -381,9 +401,13 @@ function filterContents() {
     if (!item.hidden) matches++;
   }
   empty.hidden = matches > 0;
-  element("empty-title").textContent = query ? "No results" : categoryFilter ? "No files in this category"
+  const overview = profileView?.kind === "profiles";
+  element("empty-title").textContent = query ? "No results" : overview ? "No profiles yet"
+    : profileView ? "This profile is empty" : categoryFilter ? "No files in this category"
     : currentFolder ? "This folder is empty" : "Your vault is empty";
   element("empty-detail").textContent = query ? "Try a different name."
+    : overview ? "Choose New profile to create your first profile."
+    : profileView ? "Choose Add from vault to add items."
     : "Drop files or folders here, or choose Import. Originals stay where they are.";
   contentsPanel.scrollTop = 0;
 }
@@ -405,9 +429,89 @@ function openActions(opener: HTMLButtonElement, actions: HTMLButtonElement[]) {
 contentsPanel.addEventListener("scroll", () => fileActions.hidePopover());
 window.addEventListener("resize", () => fileActions.hidePopover());
 
-async function loadFiles(folderId = currentFolder, category: Category | null = categoryFilter) {
-  thumbnails?.abort();
+async function navigateProfiles(idHex?: string) {
+  const view: ProfileView = idHex ? { kind: "profile", idHex } : { kind: "profiles" };
+  const opened = await run(() => loadFiles(null, null, view), "Opening profiles…");
+  if (opened) filesTitle.focus();
+}
+
+function resetProfileView() {
+  profileView = null;
+  profileGrid.hidden = profileHeader.hidden = newProfile.hidden = true;
+  newProfile.onclick = editProfileButton.onclick = deleteProfileButton.onclick = null;
+  profileGrid.replaceChildren();
+  element("profile-art").replaceChildren();
+  element("profile-identity").replaceChildren();
+  element("import-actions").hidden = false;
+  folderPath.setAttribute("aria-label", "Current folder");
+}
+
+async function deleteProfile(info: ProfileInfo) {
+  element("delete-title").textContent = "Delete this profile?";
+  element("delete-submit").textContent = "Delete profile";
+  const description = element("delete-description");
+  description.textContent = "All files will stay in your vault.";
+  const accepted = await dialogAccepted(deleteConfirm);
+  description.textContent = "";
+  if (!accepted) return;
+  const deleted = await run(async () => {
+    await invoke("vault_delete_profile", { idHex: hex(info.id) });
+    await loadFiles(null, null, { kind: "profiles" });
+    showMessage("Profile deleted. Your files are still in the vault.");
+  }, "Deleting profile…");
+  (deleted ? filesTitle : deleteProfileButton).focus();
+}
+
+function showProfiles(listing: VaultList, folders: Map<string, Folder>, selected: ProfileInfo | undefined, jobs: Thumbnail[], signal: AbortSignal) {
+  const choices: VaultChoices = new Map();
+  const paths = new Map<string, string>();
+  for (const file of listing.files) {
+    const parent = file.folder_id && hex(file.folder_id);
+    if (parent && !paths.has(parent)) {
+      paths.set(parent, ancestors(folders.get(parent), folders).map(folder => folder.name).join(" / "));
+    }
+    choices.set(hex(file.id), { name: file.name, path: parent ? paths.get(parent)! : "My vault" });
+  }
+  const openEditor = async () => {
+    const id = await editProfile(selected ?? null, choices);
+    if (id && !signal.aborted) await navigateProfiles(id);
+  };
+  element("import-actions").hidden = newFolderButton.hidden = true;
+  deleteFolderButton.hidden = moveFolderButton.hidden = true;
+  deleteFolderButton.onclick = moveFolderButton.onclick = null;
+  folderList.replaceChildren();
+  folderPath.replaceChildren();
+  folderPath.setAttribute("aria-label", "Current profile");
+  filesTitle.textContent = selected ? "Profile" : "All profiles";
+  search.placeholder = selected ? "Search this profile" : "Search profiles";
+  search.setAttribute("aria-label", search.placeholder);
+  if (!selected) {
+    newProfile.hidden = profileGrid.hidden = false;
+    newProfile.onclick = openEditor;
+    profileGrid.replaceChildren(...profileCards(listing.profiles, choices, jobs, navigateProfiles));
+    return;
+  }
+  const back = document.createElement("button");
+  back.type = "button";
+  back.textContent = "Profiles";
+  back.onclick = () => void navigateProfiles();
+  const current = document.createElement("span");
+  current.textContent = selected.name;
+  current.setAttribute("aria-current", "page");
+  folderPath.append(back, current);
+  profileHeader.hidden = false;
+  renderProfileHeader(selected, choices, signal);
+  editProfileButton.onclick = openEditor;
+  deleteProfileButton.onclick = () => void deleteProfile(selected);
+}
+
+async function loadFiles(folderId = currentFolder, category: Category | null = categoryFilter, view: ProfileView = null) {
   const listing = await invoke<VaultList>("vault_list");
+  thumbnails?.abort();
+  thumbnails = new AbortController();
+  resetProfileView();
+  const active = view?.kind === "profile" ? listing.profiles.find(p => hex(p.id) === view.idHex) : undefined;
+  profileView = view?.kind === "profile" && !active ? { kind: "profiles" } : view;
   const folders = new Map<string, Folder>();
   for (const folder of listing.folders) {
     const id = hex(folder.id);
@@ -417,11 +521,12 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
   currentFolder = selected?.id ?? null;
   categoryFilter = category;
   renderLibrary(listing);
-  renderFolders(folders, selected);
   const cards = document.createDocumentFragment();
   const jobs: Thumbnail[] = [];
+  if (profileView) showProfiles(listing, folders, active, jobs, thumbnails.signal);
+  else renderFolders(folders, selected);
   const gallery: (Photo & { card: HTMLElement })[] = [];
-  const contents = listing.files.filter((file) => categoryFilter
+  const contents = profileView ? [] : listing.files.filter((file) => categoryFilter
     ? fileType(file.name).category === categoryFilter
     : (file.folder_id ? hex(file.folder_id) : null) === currentFolder);
   for (const file of contents) {
@@ -491,7 +596,6 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
   files.replaceChildren(cards);
   search.value = "";
   filterContents();
-  thumbnails = new AbortController();
   showThumbnails(jobs, thumbnails.signal);
 }
 
@@ -744,7 +848,7 @@ lockButton.addEventListener("click", async () => {
 });
 
 const resetDrag = installDragDrop(workspace, {
-  available: () => !busy && !workspace.hidden && !document.querySelector("dialog[open]"),
+  available: () => !profileView && !busy && !workspace.hidden && !document.querySelector("dialog[open]"),
   current: () => ({ id: currentFolder, name: currentFolder ? filesTitle.textContent! : "My vault" }),
   importDrop: (id, folder) => {
     fileActions.hidePopover();
