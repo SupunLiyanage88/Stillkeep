@@ -1,7 +1,20 @@
-# Tauri + Vanilla TS
+# Stillkeep app
 
-This template should help get you started developing with Tauri in vanilla HTML, CSS and Typescript.
+This directory contains the Stillkeep desktop application.
 
-## Recommended IDE Setup
+Stillkeep is a Tauri 2 app with a vanilla TypeScript frontend and a Rust/SQLite vault backend. See the [repository README](../README.md) for features, architecture, security details, setup, testing, and build instructions.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Quick start
+
+```powershell
+npm ci
+npm run tauri dev
+```
+
+## Key checks
+
+```powershell
+npm run build
+node --test tests/*.test.mjs
+cargo test --manifest-path src-tauri/Cargo.toml
+```
