@@ -130,6 +130,7 @@ impl Vault {
             [stream_id],
         )?;
         transaction.commit()?;
+        self.store.streams.retain(|_, stream| stream.id != stream_id);
         Ok(())
     }
 

@@ -510,7 +510,7 @@ dialog .actions { justify-content: flex-end; margin-top: 1.25rem; flex-wrap: wra
 .fullscreen #photo-stage { inset: 0; }
 #photo-stage.pannable { cursor: grab; }
 #photo-stage.dragging { cursor: grabbing; }
-#photo-stage img {
+#photo-stage :is(img, canvas) {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -518,7 +518,7 @@ dialog .actions { justify-content: flex-end; margin-top: 1.25rem; flex-wrap: wra
   max-height: none;
   pointer-events: none;
 }
-#photo-stage img.smooth { transition: transform 160ms cubic-bezier(.23,1,.32,1); }
+#photo-stage .smooth { transition: transform 160ms cubic-bezier(.23,1,.32,1); }
 #photos button {
   width: 2.5rem;
   min-height: 2.5rem;
@@ -628,11 +628,13 @@ pre {
   background: var(--recess);
 }
 #preview-media:not(:empty) { margin-top: 1rem; }
-#preview-media img, #preview-media video {
+#preview-media iframe {
   display: block;
-  max-width: 100%;
+  width: 100%;
+  aspect-ratio: 16 / 9;
   max-height: min(66vh, 36rem);
-  margin-inline: auto;
+  border: none;
+  background: black;
   border-radius: .9rem;
 }
 #file-actions {

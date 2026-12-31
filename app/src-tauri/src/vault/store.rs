@@ -8,11 +8,14 @@ pub use crate::vault::VaultError as VaultError;
 
 mod organization;
 mod imports;
+mod media;
+pub use media::{MediaInfo, RANGE_LIMIT};
 pub use imports::{ImportProgress, ImportSummary};
 pub use organization::FolderInfo;
 
 
 pub struct VaultStore {
+    streams: std::collections::HashMap<String, media::Stream>,
     pub path: PathBuf,
     conn: rusqlite::Connection,
     pub master_key_key: crypto::SecretKey,
@@ -58,6 +61,7 @@ impl VaultStore {
             .map_err(|e| VaultError::IoError(e.to_string()))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
+            streams: Default::default(),
             path,
             conn,
             master_key_key: crypto::SecretKey::new_best_effort([0u8; 32]),

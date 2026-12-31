@@ -22,7 +22,7 @@ export function createPhotoViewer() {
   let photos: Photo[] = [];
   let index = 0;
   let pending: AbortController | undefined;
-  let current: { image: HTMLImageElement; view: PhotoView; release: () => void } | undefined;
+  let current: { image: HTMLImageElement | HTMLCanvasElement; view: PhotoView; release: () => void } | undefined;
   let drag: { id: number; x: number; y: number } | undefined;
   let idleTimer: number | undefined;
   let fullscreen = false;
@@ -121,14 +121,21 @@ export function createPhotoViewer() {
     try {
       const media = await loadMedia(photo.idHex, photo.mime, signal);
       const image = media.element;
-      if (signal.aborted || !(image instanceof HTMLImageElement)) {
+      if (signal.aborted || image instanceof HTMLVideoElement) {
         media.close();
         return;
       }
-      image.alt = photo.name;
+      image.setAttribute("role", "img");
+      image.setAttribute("aria-label", photo.name);
       image.draggable = false;
-      const { naturalWidth, naturalHeight } = image;
-      part("dimensions").textContent = naturalWidth + " × " + naturalHeight + " px";
+      const naturalWidth = media.original?.[0] ?? image.width;
+      const naturalHeight = media.original?.[1] ?? image.height;
+      const scaled = naturalWidth !== image.width || naturalHeight !== image.height;
+      part("dimensions").textContent = naturalWidth + " × " + naturalHeight + " px" + (scaled ? " (scaled preview)" : "");
+      if (scaled) {
+        image.style.width = naturalWidth + "px";
+        image.style.height = naturalHeight + "px";
+      }
       current = { image, view: new PhotoView(naturalWidth, naturalHeight), release: media.close };
       stage.replaceChildren(image);
       tools.disabled = false;

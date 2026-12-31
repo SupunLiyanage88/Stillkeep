@@ -4,16 +4,15 @@ use std::time::Instant;
 
 use tauri_plugin_dialog::DialogExt;
 use tauri::{State, command, AppHandle, DragDropEvent, Emitter, Manager, WindowEvent};
-use tauri::ipc::{Channel, Response};
+use tauri::ipc::Channel;
 
 mod vault;
+mod playback;
+mod raster;
 
 // Re-export vault types for integration tests.
 pub use vault::{VaultManager, VaultState, VaultError};
-pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo, ImportProgress, ImportSummary};
-
-// shortcut: previews buffer a file in memory, use streaming if larger media needs inline playback.
-const MEDIA_PREVIEW_LIMIT: usize = 128 * 1024 * 1024;
+pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo, ImportProgress, ImportSummary, RANGE_LIMIT};
 
 // ---------------------------------------------------------------------------
 // App state
@@ -171,7 +170,7 @@ fn vault_list(state: State<AppState>) -> Result<FileListOut, VaultError> {
     };
     let files = vault.list_files()?;
     let folders = vault.list_folders()?;
-    Ok(FileListOut { files, folders, media_preview_limit: MEDIA_PREVIEW_LIMIT })
+    Ok(FileListOut { files, folders })
 }
 
 #[command(async)]
@@ -310,17 +309,6 @@ fn vault_preview(state: State<AppState>, id_hex: String) -> Result<PreviewOut, V
         None => return Err(VaultError::PreviewUnavailable),
     };
     Ok(PreviewOut { text: text_str })
-}
-
-#[command(async)]
-fn vault_media(state: State<AppState>, id_hex: String) -> Result<Response, VaultError> {
-    let id = hex_decode(&id_hex)?;
-    let state = state.manager.state.lock().unwrap();
-    let VaultState::Unlocked(vault) = &*state else {
-        return Err(VaultError::Locked);
-    };
-    let bytes = vault.read_media(&id, MEDIA_PREVIEW_LIMIT)?;
-    Ok(Response::new(bytes))
 }
 
 #[command(async)]
@@ -469,7 +457,6 @@ pub struct ChangeOut {
 pub struct FileListOut {
     pub files: Vec<vault::store::FileInfo>,
     pub folders: Vec<FolderInfo>,
-    pub media_preview_limit: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -500,6 +487,14 @@ pub fn run() {
     let vault_path = resolve_vault_path();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("stillmedia", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let main = context.webview_label() == "main";
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.state::<AppState>();
+                responder.respond(playback::respond(&state, main, request));
+            });
+        })
         .manage(AppState {
             manager: VaultManager::new(vault_path),
             pending: Mutex::new(None),
@@ -521,7 +516,10 @@ pub fn run() {
             vault_delete_file,
             vault_delete_folder,
             vault_preview,
-            vault_media,
+            playback::vault_open_media,
+            playback::vault_close_media,
+            playback::vault_image_part,
+            raster::vault_raster,
             vault_export,
             vault_backup,
         ])

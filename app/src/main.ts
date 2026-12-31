@@ -21,7 +21,6 @@ interface VaultFile {
 interface VaultList {
   files: VaultFile[];
   folders: { id: number[]; parent_id: number[] | null; name: string }[];
-  media_preview_limit: number;
 }
 
 interface Folder {
@@ -449,9 +448,8 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
     size.textContent = formatSize(file.stored_size) + (location ? " · " + location : "");
     size.title = numberFormat.format(file.stored_size) + " bytes";
     const idHex = hex(file.id);
-    const tooLarge = file.stored_size > listing.media_preview_limit;
-    if (type.mime && !tooLarge) jobs.push({ target: thumbnail, idHex, mime: type.mime });
-    const photo = type.mime?.startsWith("image/") && !tooLarge
+    if (type.mime) jobs.push({ target: thumbnail, idHex, mime: type.mime });
+    const photo = type.mime?.startsWith("image/")
       ? { idHex, mime: type.mime, name: file.name, size: formatSize(file.stored_size), card }
       : undefined;
     if (photo) gallery.push(photo);
@@ -460,7 +458,7 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
         opener.focus();
         photoViewer.open(gallery.filter((item) => !item.card.hidden), photo);
       } else {
-        void openPreview(file, type, idHex, tooLarge, opener);
+        void openPreview(file, type, idHex, opener);
       }
     };
     view.type = more.type = "button";
@@ -505,21 +503,22 @@ function clearPreview() {
   previewMedia.replaceChildren();
 }
 
-async function openPreview(file: VaultFile, type: ReturnType<typeof fileType>, idHex: string, tooLarge: boolean, opener: HTMLButtonElement) {
+async function openPreview(file: VaultFile, type: ReturnType<typeof fileType>, idHex: string, opener: HTMLButtonElement) {
   const loaded = await run(async () => {
     clearPreview();
     previewText.hidden = Boolean(type.mime);
     if (type.mime) {
-      if (tooLarge) throw new Error("This file is too large for an in-app preview. Use Save a copy to view it.");
-      const media = await loadMedia(idHex, type.mime);
+      const media = await loadMedia(idHex, type.mime, undefined, previewMedia);
       releasePreview = media.close;
       if (media.element instanceof HTMLVideoElement) {
         media.element.controls = true;
         media.element.setAttribute("aria-label", file.name);
-      } else {
-        media.element.alt = file.name;
+        media.element.addEventListener("error", () => {
+          if (releasePreview !== media.close) return;
+          previewText.hidden = false;
+          previewText.textContent = "Playback failed. The video may be damaged or use an unsupported codec.";
+        });
       }
-      previewMedia.append(media.element);
     } else {
       if (type.category === "Images" || type.category === "Videos") {
         throw new Error("This format does not have an in-app preview. Use Save a copy to view it.");
