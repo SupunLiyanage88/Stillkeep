@@ -29,7 +29,13 @@ impl VaultStore {
                 name_ciphertext BLOB NOT NULL,
                 avatar_id BLOB REFERENCES files(file_id) ON DELETE SET NULL,
                 cover_id BLOB REFERENCES files(file_id) ON DELETE SET NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS profile_files (
+                profile_id BLOB NOT NULL REFERENCES profiles(profile_id) ON DELETE CASCADE,
+                file_id BLOB NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
+                PRIMARY KEY (profile_id, file_id)
+            );
+            CREATE INDEX IF NOT EXISTS profile_files_by_file ON profile_files(file_id);",
         )?;
         transaction.commit()?;
         Ok(())
