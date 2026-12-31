@@ -525,6 +525,29 @@ aside h2 { margin-left: .8rem; font-size: .84rem; color: var(--muted); letter-sp
 .list #profile-cards .profile-avatar { width: 3rem; margin: 0 0 0 -1.8rem; font-size: 1rem; }
 .list #profile-cards strong { padding: 0; }
 #profile-header { margin-bottom: 1rem; }
+#profile-tabs {
+  display: flex;
+  gap: .2rem;
+  padding: 0 0 .65rem;
+  margin-bottom: .8rem;
+  border-bottom: 1px solid var(--line);
+}
+#profile-tabs button {
+  min-height: 2.1rem;
+  padding: .4rem clamp(.55rem, 2vw, 1.1rem);
+  font-size: .85rem;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+#profile-tabs button:hover { background: var(--control); }
+#profile-tabs button[aria-pressed=true] {
+  background: var(--selected);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: 0 2px 6px #0d245609, var(--shine);
+}
+#profile-art :is(.profile-cover, .profile-avatar) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 #profile-art { position: relative; }
 #profile-art .profile-cover { height: clamp(5rem, 15vh, 11rem); }
 #profile-art .profile-avatar { position: absolute; bottom: -2.8rem; left: 1.1rem; width: 5.5rem; font-size: 1.6rem; }
@@ -571,7 +594,7 @@ aside h2 { margin-left: .8rem; font-size: .84rem; color: var(--muted); letter-sp
   #profile-art .profile-avatar { width: 4.8rem; bottom: -2.5rem; }
 }
 @media (max-width: 30rem) {
-  .photo-choice button, #new-profile { padding-inline: .65rem; font-size: .82rem; }
+  .photo-choice button, #new-profile, #add-to-profile { padding-inline: .65rem; font-size: .82rem; }
   .photo-choice { gap: .3rem; }
 }
 

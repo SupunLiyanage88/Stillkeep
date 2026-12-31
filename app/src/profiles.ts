@@ -9,6 +9,14 @@ export interface ProfileInfo {
 }
 
 export type ProfileView = { kind: "profiles" } | { kind: "profile"; idHex: string } | null;
+export const profileTabs = ["All", "Images", "Videos", "Files"] as const;
+export type ProfileTab = typeof profileTabs[number];
+
+export function matchesProfileTab(name: string, tab: ProfileTab) {
+  if (tab === "All") return true;
+  const { category } = fileType(name);
+  return tab === "Files" ? category !== "Images" && category !== "Videos" : category === tab;
+}
 
 export function isProfilePhoto(name: string) {
   return fileType(name).mime?.startsWith("image/") === true;

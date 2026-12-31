@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isProfilePhoto, profileInitials } from "../src/profiles.ts";
+import { isProfilePhoto, profileInitials, matchesProfileTab } from "../src/profiles.ts";
+
+test("profile tabs partition mixed content", () => {
+  const names = ["a.pdf", "b.zip", "c.mp3", "README", "x.jpg", "y.mp4"];
+  const inTab = tab => names.filter(n => matchesProfileTab(n, tab));
+  assert.deepEqual(inTab("All"), names);
+  assert.deepEqual(inTab("Files"), ["a.pdf", "b.zip", "c.mp3", "README"]);
+  assert.deepEqual(inTab("Images"), ["x.jpg"]);
+  assert.deepEqual(inTab("Videos"), ["y.mp4"]);
+});
 
 test("profile photos require previewable images", () => {
   assert.equal(isProfilePhoto("a.JPG"), true);
