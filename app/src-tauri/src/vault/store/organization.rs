@@ -22,6 +22,13 @@ impl VaultStore {
             CREATE TABLE IF NOT EXISTS file_folders (
                 file_id BLOB PRIMARY KEY NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
                 folder_id BLOB NOT NULL REFERENCES folders(folder_id) ON DELETE RESTRICT
+            );
+            CREATE TABLE IF NOT EXISTS profiles (
+                profile_id BLOB PRIMARY KEY NOT NULL,
+                name_nonce BLOB NOT NULL,
+                name_ciphertext BLOB NOT NULL,
+                avatar_id BLOB REFERENCES files(file_id) ON DELETE SET NULL,
+                cover_id BLOB REFERENCES files(file_id) ON DELETE SET NULL
             );",
         )?;
         transaction.commit()?;
@@ -170,7 +177,7 @@ fn read_folders(
     Ok(folders)
 }
 
-fn metadata_id(id: &[u8]) -> Result<[u8; 16], VaultError> {
+pub(super) fn metadata_id(id: &[u8]) -> Result<[u8; 16], VaultError> {
     if id.len() != 32 {
         return Err(VaultError::InvalidData("Invalid vault item ID.".into()));
     }

@@ -87,7 +87,7 @@ pub(super) struct Stream {
     thumbnail: bool,
 }
 
-fn media_type(name: &str) -> Option<&'static str> {
+pub(super) fn media_type(name: &str) -> Option<&'static str> {
     Some(
         match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
             "mp4" | "m4v" => "video/mp4",

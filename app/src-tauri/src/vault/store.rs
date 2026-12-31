@@ -7,6 +7,8 @@ use crate::vault::crypto;
 pub use crate::vault::VaultError as VaultError;
 
 mod organization;
+mod profiles;
+pub use profiles::ProfileInfo;
 mod imports;
 mod media;
 pub use media::{MediaInfo, RANGE_LIMIT};
