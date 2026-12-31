@@ -5,6 +5,9 @@ import { icon, type IconName } from "./icons";
 import { installDragDrop } from "./drag-drop";
 import { createPhotoViewer, type Photo } from "./photo-viewer";
 import { importBatch } from "./import-progress";
+import { editLink, linkCard, type VaultLink } from "./link-ui";
+import { hex, matchesProfileTab, profileTabs, type ProfileInfo, type ProfileTab, type ProfileView } from "./profiles";
+import { chooseProfileSource, editProfile, pickVaultFiles, profileCards, renderProfileHeader, type VaultChoices } from "./profile-ui";
 
 interface VaultStatus {
   exists: boolean;
@@ -20,7 +23,9 @@ interface VaultFile {
 
 interface VaultList {
   files: VaultFile[];
+  links: VaultLink[];
   folders: { id: number[]; parent_id: number[] | null; name: string }[];
+  profiles: ProfileInfo[];
 }
 
 interface Folder {
@@ -84,8 +89,19 @@ let busy = false;
 let thumbnails: AbortController | undefined;
 let releasePreview: (() => void) | undefined;
 let currentFolder: string | null = null;
-type Category = (typeof categories)[number];
+type Category = (typeof categories)[number] | "Links";
 let categoryFilter: Category | null = null;
+let profileView: ProfileView = null;
+const newProfile = element<HTMLButtonElement>("new-profile");
+const editProfileButton = element<HTMLButtonElement>("edit-profile");
+const deleteProfileButton = element<HTMLButtonElement>("delete-profile");
+const profileGrid = element("profile-cards");
+const profileHeader = element("profile-header");
+const addToProfile = element<HTMLButtonElement>("add-to-profile");
+const tabGroup = element("profile-tabs");
+const addLink = element<HTMLButtonElement>("add-link");
+const linkList = element("link-list");
+let profileTab: ProfileTab = "All";
 
 for (const node of document.querySelectorAll<HTMLElement>("[data-icon]")) {
   node.prepend(icon(node.dataset.icon as IconName));
@@ -134,6 +150,11 @@ for (const view of ["grid", "list"]) {
 
 function clearLibrary() {
   resetDrag();
+  resetProfileView();
+  for (const id of ["profile-crop", "vault-picker", "profile-editor", "profile-source", "link-editor"]) {
+    const dialog = element<HTMLDialogElement>(id);
+    if (dialog.open) dialog.close();
+  }
   thumbnails?.abort();
   thumbnails = undefined;
   fileActions.hidePopover();
@@ -155,6 +176,7 @@ function clearLibrary() {
 
 let messageTimer: number | undefined;
 function showMessage(message: string) {
+  window.clearTimeout(messageTimer);
   status.removeAttribute("data-error");
   status.textContent = message;
   messageTimer = window.setTimeout(() => { status.textContent = ""; }, 5500);
@@ -274,10 +296,6 @@ function fileButton(label: string, symbol: IconName, file: VaultFile, action: ()
   return button;
 }
 
-function hex(id: number[]): string {
-  return id.map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function ancestors(folder: Folder | undefined, folders: Map<string, Folder>) {
   const path: Folder[] = [];
   const seen = new Set<string>();
@@ -290,7 +308,7 @@ function ancestors(folder: Folder | undefined, folders: Map<string, Folder>) {
 }
 
 async function navigate(folderId: string | null, category: Category | null = null) {
-  const opened = await run(() => loadFiles(folderId, category), "Opening folder…");
+  const opened = await run(() => loadFiles(folderId, category), category === "Links" ? "Opening links…" : "Opening folder…");
   if (opened) filesTitle.focus();
 }
 
@@ -349,6 +367,7 @@ function formatSize(bytes: number) {
 
 function renderLibrary(listing: VaultList) {
   const counts = new Map<Category, number>();
+  counts.set("Links", listing.links.length);
   let bytes = 0;
   for (const file of listing.files) {
     bytes += file.stored_size;
@@ -357,33 +376,58 @@ function renderLibrary(listing: VaultList) {
   }
   element("storage-size").textContent = formatSize(bytes) + " in vault";
   library.replaceChildren();
-  for (const category of [null, ...categories]) {
+  for (const category of [null, "Links", ...categories] as const) {
     const button = document.createElement("button");
     const count = document.createElement("small");
     button.type = "button";
     count.textContent = numberFormat.format(category ? counts.get(category) ?? 0 : listing.files.length);
     button.append(icon(category ?? "vault"), category ?? "My vault", count);
+    if (category === "Links") button.dataset.noImport = "";
     if (!category) {
       button.dataset.destination = "";
       button.dataset.destinationName = "My vault";
     }
-    if (category === categoryFilter) button.setAttribute("aria-current", "page");
+    if (!profileView && category === categoryFilter) button.setAttribute("aria-current", "page");
     button.addEventListener("click", () => void navigate(null, category));
     library.append(button);
+    if (!category) {
+      const profiles = document.createElement("button");
+      profiles.type = "button";
+      profiles.dataset.noImport = "";
+      const total = document.createElement("small");
+      total.textContent = numberFormat.format(listing.profiles.length);
+      profiles.append(icon("profile"), "Profiles", total);
+      if (profileView) profiles.setAttribute("aria-current", "page");
+      profiles.onclick = () => void navigateProfiles();
+      library.append(profiles);
+    }
   }
 }
 
 function filterContents() {
   const query = search.value.trim().toLocaleLowerCase();
+  const onlyLinks = categoryFilter === "Links" || profileTab === "Links";
+  addLink.classList.toggle("primary", onlyLinks);
+  addToProfile.hidden = profileView?.kind !== "profile" || onlyLinks;
   let matches = 0;
   for (const item of contentsPanel.querySelectorAll<HTMLElement>("[data-name]")) {
-    item.hidden = !item.dataset.name?.toLocaleLowerCase().includes(query);
+    const name = item.dataset.name ?? "";
+    item.hidden = !name.toLocaleLowerCase().includes(query) || !matchesProfileTab(name, profileTab, item.dataset.kind === "link");
     if (!item.hidden) matches++;
   }
   empty.hidden = matches > 0;
-  element("empty-title").textContent = query ? "No results" : categoryFilter ? "No files in this category"
+  const overview = profileView?.kind === "profiles";
+  const filtered = profileTab !== "All" && (files.childElementCount > 0 || linkList.childElementCount > 0);
+  element("empty-title").textContent = query ? "No results" : overview ? "No profiles yet"
+    : onlyLinks ? "No links yet"
+    : filtered ? "No items in this tab"
+    : profileView ? "This profile is empty" : categoryFilter ? "No files in this category"
     : currentFolder ? "This folder is empty" : "Your vault is empty";
   element("empty-detail").textContent = query ? "Try a different name."
+    : overview ? "Choose New profile to create your first profile."
+    : onlyLinks ? "Choose Add link to save a URL and display name."
+    : profileView && profileTab === "All" ? "Add a link or choose items from your vault."
+    : profileView ? "Choose Add from vault to add items."
     : "Drop files or folders here, or choose Import. Originals stay where they are.";
   contentsPanel.scrollTop = 0;
 }
@@ -405,9 +449,176 @@ function openActions(opener: HTMLButtonElement, actions: HTMLButtonElement[]) {
 contentsPanel.addEventListener("scroll", () => fileActions.hidePopover());
 window.addEventListener("resize", () => fileActions.hidePopover());
 
-async function loadFiles(folderId = currentFolder, category: Category | null = categoryFilter) {
-  thumbnails?.abort();
+async function navigateProfiles(idHex?: string) {
+  const view: ProfileView = idHex ? { kind: "profile", idHex } : { kind: "profiles" };
+  const opened = await run(() => loadFiles(null, null, view), "Opening profiles…");
+  if (opened) filesTitle.focus();
+}
+
+function resetProfileView() {
+  addLink.hidden = true;
+  addLink.onclick = null;
+  linkList.replaceChildren();
+  profileView = null;
+  profileTab = "All";
+  addToProfile.hidden = tabGroup.hidden = true;
+  addToProfile.onclick = null;
+  tabGroup.replaceChildren();
+  profileGrid.hidden = profileHeader.hidden = newProfile.hidden = true;
+  newProfile.onclick = editProfileButton.onclick = deleteProfileButton.onclick = null;
+  profileGrid.replaceChildren();
+  element("profile-art").replaceChildren();
+  element("profile-identity").replaceChildren();
+  element("import-actions").hidden = false;
+  folderPath.setAttribute("aria-label", "Current folder");
+}
+
+async function deleteProfile(info: ProfileInfo) {
+  element("delete-title").textContent = "Delete this profile?";
+  element("delete-submit").textContent = "Delete profile";
+  const description = element("delete-description");
+  description.textContent = "All files and links will stay in your vault.";
+  const accepted = await dialogAccepted(deleteConfirm);
+  description.textContent = "";
+  if (!accepted) return;
+  const deleted = await run(async () => {
+    await invoke("vault_delete_profile", { idHex: hex(info.id) });
+    await loadFiles(null, null, { kind: "profiles" });
+    showMessage("Profile deleted. Your files are still in the vault.");
+  }, "Deleting profile…");
+  (deleted ? filesTitle : deleteProfileButton).focus();
+}
+
+async function changeProfileItems(idHex: string, fileIdsHex: string[], add: boolean) {
+  const updated = await run(async () => {
+    await invoke("vault_set_profile_items", { idHex, fileIdsHex, add });
+    await loadFiles(null, null, { kind: "profile", idHex });
+    showMessage(add ? "Added to profile." : "Removed from profile. The file is still in your vault.");
+  }, "Updating profile…");
+  if (updated) addToProfile.focus();
+}
+
+function showProfiles(listing: VaultList, folders: Map<string, Folder>, selected: ProfileInfo | undefined, jobs: Thumbnail[], signal: AbortSignal) {
+  const choices: VaultChoices = new Map();
+  const paths = new Map<string, string>();
+  for (const file of listing.files) {
+    const parent = file.folder_id && hex(file.folder_id);
+    if (parent && !paths.has(parent)) {
+      paths.set(parent, ancestors(folders.get(parent), folders).map(folder => folder.name).join(" / "));
+    }
+    choices.set(hex(file.id), { name: file.name, parent, path: parent ? paths.get(parent)! : "My vault" });
+  }
+  const openEditor = async () => {
+    const source = selected ? null : await chooseProfileSource(folders, folder =>
+      ancestors(folder, folders).map(entry => entry.name).join(" / "));
+    if (source === undefined || signal.aborted) return;
+    const id = await editProfile(selected ?? null, choices, source);
+    if (id && !signal.aborted) await navigateProfiles(id);
+  };
+  element("import-actions").hidden = newFolderButton.hidden = true;
+  deleteFolderButton.hidden = moveFolderButton.hidden = true;
+  deleteFolderButton.onclick = moveFolderButton.onclick = null;
+  folderList.replaceChildren();
+  folderPath.replaceChildren();
+  folderPath.setAttribute("aria-label", "Current profile");
+  filesTitle.textContent = selected ? "Profile" : "All profiles";
+  search.placeholder = selected ? "Search this profile" : "Search profiles";
+  search.setAttribute("aria-label", search.placeholder);
+  if (!selected) {
+    newProfile.hidden = profileGrid.hidden = false;
+    newProfile.onclick = openEditor;
+    profileGrid.replaceChildren(...profileCards(listing.profiles, choices, jobs, navigateProfiles));
+    return;
+  }
+  const back = document.createElement("button");
+  back.type = "button";
+  back.textContent = "Profiles";
+  back.onclick = () => void navigateProfiles();
+  const current = document.createElement("span");
+  current.textContent = selected.name;
+  current.setAttribute("aria-current", "page");
+  folderPath.append(back, current);
+  profileHeader.hidden = false;
+  renderProfileHeader(selected, choices, signal);
+  addToProfile.hidden = tabGroup.hidden = false;
+  addToProfile.disabled = !choices.size;
+  addToProfile.onclick = async () => {
+    const ids = await pickVaultFiles(choices, new Set(selected.file_ids.map(hex)));
+    if (ids.length && !signal.aborted) await changeProfileItems(hex(selected.id), ids, true);
+  };
+  for (const tab of profileTabs) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = tab;
+    button.setAttribute("aria-pressed", String(profileTab === tab));
+    button.onclick = () => {
+      profileTab = tab;
+      for (const item of tabGroup.children) item.setAttribute("aria-pressed", String(item === button));
+      filterContents();
+    };
+    tabGroup.append(button);
+  }
+  editProfileButton.onclick = openEditor;
+  deleteProfileButton.onclick = () => void deleteProfile(selected);
+}
+
+function showLinks(listing: VaultList, active: ProfileInfo | undefined, signal: AbortSignal) {
+  const members = active && new Set(active.link_ids.map(hex));
+  const view = profileView;
+  const category = categoryFilter;
+  if (!active) {
+    element("import-actions").hidden = true;
+    search.placeholder = "Search links";
+    search.setAttribute("aria-label", search.placeholder);
+  }
+  addLink.hidden = false;
+  async function edit(link?: VaultLink) {
+    const saved = await editLink(listing.profiles, active, link);
+    if (!saved || signal.aborted) return;
+    if (!link) {
+      search.value = "";
+      if (active && profileTab !== "All") profileTab = "Links";
+    }
+    const refreshed = await run(async () => {
+      await loadFiles(null, category, view);
+      showMessage("Link saved.");
+    }, "Refreshing links…");
+    if (refreshed) addLink.focus();
+  }
+  async function remove(link: VaultLink) {
+    element("delete-title").textContent = "Delete link?";
+    element("delete-submit").textContent = "Delete link";
+    const description = element("delete-description");
+    description.textContent = "“" + link.name + "” will be removed from Links and every profile.";
+    const accepted = await dialogAccepted(deleteConfirm);
+    description.textContent = "";
+    if (!accepted || signal.aborted) return;
+    await run(async () => {
+      await invoke("vault_delete_link", { idHex: hex(link.id) });
+      await loadFiles(null, "Links");
+      showMessage("Link deleted.");
+    }, "Deleting link…");
+    addLink.focus();
+  }
+  addLink.onclick = () => void edit();
+  for (const link of listing.links) {
+    if (members && !members.has(hex(link.id))) continue;
+    linkList.append(linkCard(link, showMessage, () => void edit(link), active ? undefined : () => void remove(link)));
+  }
+}
+
+async function loadFiles(folderId = currentFolder, category: Category | null = categoryFilter, view: ProfileView = null) {
   const listing = await invoke<VaultList>("vault_list");
+  const sameProfile = view?.kind === "profile" && profileView?.kind === "profile" && view.idHex === profileView.idHex;
+  const sameLinks = category === "Links" && categoryFilter === "Links";
+  const tab = profileTab;
+  thumbnails?.abort();
+  thumbnails = new AbortController();
+  resetProfileView();
+  const active = view?.kind === "profile" ? listing.profiles.find(p => hex(p.id) === view.idHex) : undefined;
+  profileView = view?.kind === "profile" && !active ? { kind: "profiles" } : view;
+  if (active && sameProfile) profileTab = tab;
+  else if (!sameLinks) search.value = "";
   const folders = new Map<string, Folder>();
   for (const folder of listing.folders) {
     const id = hex(folder.id);
@@ -417,13 +628,18 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
   currentFolder = selected?.id ?? null;
   categoryFilter = category;
   renderLibrary(listing);
-  renderFolders(folders, selected);
   const cards = document.createDocumentFragment();
   const jobs: Thumbnail[] = [];
+  if (profileView) showProfiles(listing, folders, active, jobs, thumbnails.signal);
+  else renderFolders(folders, selected);
+  if (active || category === "Links") showLinks(listing, active, thumbnails.signal);
   const gallery: (Photo & { card: HTMLElement })[] = [];
-  const contents = listing.files.filter((file) => categoryFilter
-    ? fileType(file.name).category === categoryFilter
-    : (file.folder_id ? hex(file.folder_id) : null) === currentFolder);
+  const members = new Set(active?.file_ids.map(hex));
+  const contents = listing.files.filter(file => {
+    if (profileView) return !!active && members.has(hex(file.id));
+    if (categoryFilter) return fileType(file.name).category === categoryFilter;
+    return (file.folder_id ? hex(file.folder_id) : null) === currentFolder;
+  });
   for (const file of contents) {
     const type = fileType(file.name);
     const card = document.createElement("li");
@@ -444,7 +660,7 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
     thumbnail.append(icon(type.category), placeholder);
     name.textContent = file.name;
     const parent = file.folder_id ? hex(file.folder_id) : null;
-    const location = categoryFilter && parent ? folders.get(parent)?.name : null;
+    const location = (categoryFilter || active) && parent ? folders.get(parent)?.name : null;
     size.textContent = formatSize(file.stored_size) + (location ? " · " + location : "");
     size.title = numberFormat.format(file.stored_size) + " bytes";
     const idHex = hex(file.id);
@@ -478,6 +694,11 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
         fileButton("Preview", "eye", file, () => open(more)),
         fileButton("Save a copy", "save", file, () => void saveCopy(idHex, more)),
       ];
+      if (active) {
+        actions.push(fileButton("Remove from profile", "minus", file, () => void changeProfileItems(hex(active.id), [idHex], false)));
+        openActions(more, actions);
+        return;
+      }
       if (folders.size) actions.push(fileButton("Move", "folder", file, () => void chooseMove("file", idHex, file.name, folders, parent, more)));
       const remove = fileButton("Delete", "trash", file, () => void deleteItem("file", idHex, file.name, more));
       remove.classList.add("danger");
@@ -489,9 +710,7 @@ async function loadFiles(folderId = currentFolder, category: Category | null = c
     cards.append(card);
   }
   files.replaceChildren(cards);
-  search.value = "";
   filterContents();
-  thumbnails = new AbortController();
   showThumbnails(jobs, thumbnails.signal);
 }
 
@@ -744,7 +963,7 @@ lockButton.addEventListener("click", async () => {
 });
 
 const resetDrag = installDragDrop(workspace, {
-  available: () => !busy && !workspace.hidden && !document.querySelector("dialog[open]"),
+  available: () => !profileView && categoryFilter !== "Links" && !busy && !workspace.hidden && !document.querySelector("dialog[open]"),
   current: () => ({ id: currentFolder, name: currentFolder ? filesTitle.textContent! : "My vault" }),
   importDrop: (id, folder) => {
     fileActions.hidePopover();

@@ -12,6 +12,7 @@ mod raster;
 
 // Re-export vault types for integration tests.
 pub use vault::{VaultManager, VaultState, VaultError};
+pub use vault::store::{PhotoCrop, ProfileOptions};
 pub use vault::store::{VaultStore, Vault, FileInfo, FolderInfo, ImportProgress, ImportSummary, RANGE_LIMIT};
 
 // ---------------------------------------------------------------------------
@@ -170,7 +171,71 @@ fn vault_list(state: State<AppState>) -> Result<FileListOut, VaultError> {
     };
     let files = vault.list_files()?;
     let folders = vault.list_folders()?;
-    Ok(FileListOut { files, folders })
+    let profiles = vault.list_profiles()?;
+    let links = vault.list_links()?;
+    Ok(FileListOut { files, folders, profiles, links })
+}
+
+#[command(async)]
+fn vault_save_link(
+    state: State<AppState>,
+    id_hex: Option<String>,
+    name: String,
+    url: String,
+    profile_ids_hex: Vec<String>,
+) -> Result<String, VaultError> {
+    let id = id_hex.as_deref().map(hex_decode).transpose()?;
+    let profiles = profile_ids_hex.iter().map(|id| hex_decode(id)).collect::<Result<Vec<_>, _>>()?;
+    edit_vault(&state, |vault| {
+        let saved = vault.save_link(id.as_deref(), &name, &url, &profiles)?;
+        Ok(hex(&saved))
+    })
+}
+
+#[command(async)]
+fn vault_delete_link(state: State<AppState>, id_hex: String) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    edit_vault(&state, |vault| vault.delete_link(&id))
+}
+
+#[command(async)]
+fn vault_save_profile(
+    state: State<AppState>,
+    id_hex: Option<String>,
+    name: String,
+    avatar_id_hex: Option<String>,
+    cover_id_hex: Option<String>,
+    folder_id_hex: Option<String>,
+    avatar_crop: Option<PhotoCrop>,
+    cover_crop: Option<PhotoCrop>,
+) -> Result<String, VaultError> {
+    let id = id_hex.as_deref().map(hex_decode).transpose()?;
+    let avatar = avatar_id_hex.as_deref().map(hex_decode).transpose()?;
+    let cover = cover_id_hex.as_deref().map(hex_decode).transpose()?;
+    let folder = folder_id_hex.as_deref().map(hex_decode).transpose()?;
+    edit_vault(&state, |vault| {
+        let options = ProfileOptions { folder: folder.as_deref(), avatar_crop, cover_crop };
+        let saved = vault.save_profile_with_options(id.as_deref(), &name, avatar.as_deref(), cover.as_deref(), options)?;
+        Ok(hex(&saved))
+    })
+}
+
+#[command(async)]
+fn vault_set_profile_items(
+    state: State<AppState>,
+    id_hex: String,
+    file_ids_hex: Vec<String>,
+    add: bool,
+) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    let files = file_ids_hex.iter().map(|s| hex_decode(s)).collect::<Result<Vec<_>, _>>()?;
+    edit_vault(&state, |vault| vault.set_profile_items(&id, &files, add))
+}
+
+#[command(async)]
+fn vault_delete_profile(state: State<AppState>, id_hex: String) -> Result<(), VaultError> {
+    let id = hex_decode(&id_hex)?;
+    edit_vault(&state, |vault| vault.delete_profile(&id))
 }
 
 #[command(async)]
@@ -457,6 +522,8 @@ pub struct ChangeOut {
 pub struct FileListOut {
     pub files: Vec<vault::store::FileInfo>,
     pub folders: Vec<FolderInfo>,
+    pub profiles: Vec<vault::store::ProfileInfo>,
+    pub links: Vec<vault::store::LinkInfo>,
 }
 
 #[derive(serde::Serialize)]
@@ -508,6 +575,11 @@ pub fn run() {
             vault_lock,
             vault_change_passphrase,
             vault_list,
+            vault_save_link,
+            vault_delete_link,
+            vault_save_profile,
+            vault_set_profile_items,
+            vault_delete_profile,
             vault_import,
             vault_cancel_import,
             vault_create_folder,

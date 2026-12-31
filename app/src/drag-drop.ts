@@ -42,12 +42,16 @@ export function installDragDrop(workspace: HTMLElement, handlers: DropHandlers) 
 
   // Native drop coordinates are physical pixels, unlike PointerEvent.clientX/Y.
   function nativeTarget({ x, y }: Position) {
-    return targetAt(x / window.devicePixelRatio, y / window.devicePixelRatio);
+    const hit = document.elementFromPoint(x / window.devicePixelRatio, y / window.devicePixelRatio);
+    // A null destination normally means the open folder. Excluded controls must not fall back to it.
+    if (!hit || hit.closest("[data-no-import]")) return "blocked";
+    return hit.closest<HTMLElement>("[data-destination]");
   }
 
   function hover({ payload }: { payload: { position: Position } }) {
     if (!handlers.available()) return;
     const target = nativeTarget(payload.position);
+    if (target === "blocked") return reset();
     highlight(target);
     workspace.classList.add("receiving");
     const name = target?.dataset.destinationName ?? handlers.current().name;
@@ -72,6 +76,7 @@ export function installDragDrop(workspace: HTMLElement, handlers: DropHandlers) 
         reset();
         if (!handlers.available()) return;
         const target = nativeTarget({ x, y });
+        if (target === "blocked") return;
         handlers.importDrop(id, target ? target.dataset.destination || null : handlers.current().id);
       }, options),
     ]).catch(() => handlers.notify("Drag and drop is unavailable. Use Import instead."));

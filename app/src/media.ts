@@ -202,6 +202,7 @@ export interface Thumbnail {
   target: HTMLElement;
   idHex: string;
   mime: string;
+  renderFullFrame?: (canvas: HTMLCanvasElement) => void;
 }
 
 export function showThumbnails(thumbnails: Thumbnail[], signal: AbortSignal) {
@@ -228,6 +229,16 @@ export function showThumbnails(thumbnails: Thumbnail[], signal: AbortSignal) {
           const height = video ? element.videoHeight : element.height;
           if (!width || !height) continue;
           const canvas = document.createElement("canvas");
+          if (thumbnail.renderFullFrame) {
+            const factor = Math.min(1, 384 / Math.max(width, height));
+            canvas.width = Math.max(1, Math.round(width * factor));
+            canvas.height = Math.max(1, Math.round(height * factor));
+            const context = canvas.getContext("2d");
+            if (!context) continue;
+            context.drawImage(element, 0, 0, canvas.width, canvas.height);
+            thumbnail.renderFullFrame(canvas);
+            continue;
+          }
           canvas.width = 192;
           canvas.height = 128;
           const context = canvas.getContext("2d");
