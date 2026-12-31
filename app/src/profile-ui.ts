@@ -2,9 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { fileType } from "./file-types";
 import { icon } from "./icons";
 import { loadMedia, showThumbnails, type Thumbnail } from "./media";
-import { hex, isProfilePhoto, profileInitials, type ProfileInfo } from "./profiles";
+import { folderScope, hex, isProfilePhoto, profileInitials, type PhotoCrop, type ProfileFolder, type ProfileInfo } from "./profiles";
+import { cropPhoto, framePhoto } from "./profile-crop";
 
-export type VaultChoices = Map<string, { name: string; path: string }>;
+export type VaultChoices = Map<string, { name: string; path: string; parent: string | null }>;
 
 function node<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id) as T;
@@ -22,7 +23,7 @@ function identity(profile: ProfileInfo) {
   const label = document.createElement("strong");
   label.textContent = profile.name;
   const count = document.createElement("small");
-  const n = profile.file_ids.length;
+  const n = profile.file_ids.length + profile.link_ids.length;
   count.textContent = n.toLocaleString() + (n === 1 ? " item" : " items");
   return [label, count];
 }
@@ -40,7 +41,9 @@ export function profileCards(profiles: ProfileInfo[], choices: VaultChoices, job
       const idHex = id && hex(id);
       const file = idHex && choices.get(idHex);
       if (file && isProfilePhoto(file.name)) {
-        jobs.push({ target, idHex, mime: fileType(file.name).mime! });
+        const crop = kind === "avatar" ? profile.avatar_crop : profile.cover_crop;
+        jobs.push({ target, idHex, mime: fileType(file.name).mime!,
+          renderFullFrame: canvas => framePhoto(target, canvas, crop) });
       }
       button.append(target);
     }
@@ -50,14 +53,14 @@ export function profileCards(profiles: ProfileInfo[], choices: VaultChoices, job
   });
 }
 
-async function renderPhoto(target: HTMLElement, id: string, choices: VaultChoices, signal: AbortSignal) {
+async function renderPhoto(target: HTMLElement, id: string, crop: PhotoCrop | null, choices: VaultChoices, signal: AbortSignal) {
   const name = choices.get(id)?.name;
   if (!name || !isProfilePhoto(name)) return;
   try {
     const media = await loadMedia(id, fileType(name).mime!, signal);
     if (signal.aborted) return media.close();
     signal.addEventListener("abort", media.close, { once: true });
-    target.replaceChildren(media.element);
+    framePhoto(target, media.element, crop);
   } catch {
     // Keep the neutral cover or initials if the original cannot be decoded.
   }
@@ -68,8 +71,8 @@ export function renderProfileHeader(profile: ProfileInfo, choices: VaultChoices,
   const avatar = photoTarget("avatar", profile.name);
   node("profile-art").replaceChildren(cover, avatar);
   node("profile-identity").replaceChildren(...identity(profile));
-  if (profile.cover_id) void renderPhoto(cover, hex(profile.cover_id), choices, signal);
-  if (profile.avatar_id) void renderPhoto(avatar, hex(profile.avatar_id), choices, signal);
+  if (profile.cover_id) void renderPhoto(cover, hex(profile.cover_id), profile.cover_crop, choices, signal);
+  if (profile.avatar_id) void renderPhoto(avatar, hex(profile.avatar_id), profile.avatar_crop, choices, signal);
 }
 
 // Each opening owns its event handlers, media and pending decodes.
@@ -79,11 +82,75 @@ function modal(dialog: HTMLDialogElement) {
   const closed = new Promise<void>(resolve => dialog.addEventListener("close", () => {
     controller.abort();
     dialog.querySelector("form")!.reset();
-    dialog.querySelector("[role=alert]")!.textContent = "";
+    const error = dialog.querySelector("[role=alert]");
+    if (error) error.textContent = "";
     resolve();
   }, { once: true }));
   dialog.querySelector("button[value=cancel]")!.addEventListener("click", () => dialog.close(), { signal });
   return { signal, closed };
+}
+
+interface FolderSource {
+  folder: ProfileFolder;
+  path: string;
+  scope: Set<string>;
+}
+
+// Undefined cancels creation. Null starts a manual profile.
+export async function chooseProfileSource(folders: Map<string, ProfileFolder>, pathFor: (folder: ProfileFolder) => string) {
+  const dialog = node<HTMLDialogElement>("profile-source");
+  const { signal, closed } = modal(dialog);
+  const browser = node("source-browser");
+  const options = node("source-options");
+  const list = node("source-list");
+  const back = node("source-back");
+  const search = dialog.querySelector("input")!;
+  let result: FolderSource | null | undefined;
+  function showBrowser(show: boolean) {
+    browser.hidden = back.hidden = !show;
+    options.hidden = show;
+    node("source-title").textContent = show ? "Choose a vault folder" : "New profile";
+    if (show) search.focus();
+    else node("source-manual").focus();
+  }
+  function filter() {
+    const query = search.value.trim().toLocaleLowerCase();
+    let count = 0;
+    for (const button of list.querySelectorAll("button")) {
+      button.hidden = !button.textContent?.toLocaleLowerCase().includes(query);
+      if (!button.hidden) count++;
+    }
+    const empty = node("source-empty");
+    empty.hidden = count > 0;
+    empty.textContent = folders.size ? "No matching folders." : "No folders in your vault yet. Go back to start manually.";
+  }
+  node("source-manual").addEventListener("click", () => { result = null; dialog.close(); }, { signal });
+  node("source-folder").addEventListener("click", () => {
+    if (!list.childElementCount) {
+      const rows = [...folders.values()].map(folder => ({ folder, path: pathFor(folder) }));
+      rows.sort((a, b) => a.path.localeCompare(b.path));
+      for (const { folder, path } of rows) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.append(icon("folder"), path);
+        button.onclick = () => {
+          result = { folder, path, scope: folderScope(folders.values(), folder.id) };
+          dialog.close();
+        };
+        list.append(button);
+      }
+    }
+    filter();
+    showBrowser(true);
+  }, { signal });
+  back.addEventListener("click", () => showBrowser(false), { signal });
+  search.addEventListener("input", filter, { signal });
+  dialog.addEventListener("submit", event => event.preventDefault(), { signal });
+  showBrowser(false);
+  dialog.showModal();
+  await closed;
+  list.replaceChildren();
+  return result;
 }
 
 export async function pickVaultFiles(choices: VaultChoices, existing?: Set<string>): Promise<string[]> {
@@ -94,15 +161,13 @@ export async function pickVaultFiles(choices: VaultChoices, existing?: Set<strin
   const submit = dialog.querySelector<HTMLButtonElement>("button[type=submit]")!;
   const items = node("picker-items");
   const empty = node("picker-empty");
-  const error = dialog.querySelector<HTMLElement>("[role=alert]")!;
   node("picker-title").textContent = photosOnly ? "Choose a photo" : "Add from vault";
   const jobs: Thumbnail[] = [];
   const selected = new Set<string>();
   let result: string[] = [];
-  let checking = false;
   function update() {
-    submit.disabled = checking || !selected.size;
-    submit.textContent = checking ? "Checking…" : photosOnly ? "Choose photo" : "Add selected (" + selected.size + ")";
+    submit.disabled = !selected.size;
+    submit.textContent = photosOnly ? "Next" : "Add selected (" + selected.size + ")";
   }
   const rows: HTMLLabelElement[] = [];
   for (const [idHex, { name, path }] of choices) {
@@ -126,7 +191,6 @@ export async function pickVaultFiles(choices: VaultChoices, existing?: Set<strin
     row.append(check, thumb, detail);
     row.dataset.search = (name + " " + path).toLocaleLowerCase();
     check.onchange = () => {
-      error.textContent = "";
       if (photosOnly) selected.clear();
       if (check.checked) selected.add(idHex);
       else selected.delete(idHex);
@@ -146,30 +210,10 @@ export async function pickVaultFiles(choices: VaultChoices, existing?: Set<strin
     empty.textContent = rows.length ? "No results" : !choices.size ? "No files in your vault yet" : "No supported photos in your vault.";
   }
   search.addEventListener("input", filter, { signal });
-  dialog.addEventListener("submit", async event => {
+  dialog.addEventListener("submit", event => {
     event.preventDefault();
-    if (checking || !selected.size) return;
-    const ids = [...selected];
-    if (photosOnly) {
-      checking = true;
-      update();
-      items.inert = true;
-      try {
-        const photo = await loadMedia(ids[0], fileType(choices.get(ids[0])!.name).mime!, signal);
-        photo.close();
-      } catch {
-        if (!signal.aborted) error.textContent = "This image couldn't be displayed. Choose another photo.";
-        return;
-      } finally {
-        if (!signal.aborted) {
-          checking = false;
-          items.inert = false;
-          update();
-        }
-      }
-    }
-    if (signal.aborted) return;
-    result = ids;
+    if (!selected.size) return;
+    result = [...selected];
     dialog.close();
   }, { signal });
   filter();
@@ -178,44 +222,65 @@ export async function pickVaultFiles(choices: VaultChoices, existing?: Set<strin
   items.scrollTop = 0;
   showThumbnails(jobs, signal);
   await closed;
-  items.inert = false;
   items.replaceChildren();
   return result;
 }
 
-export async function editProfile(profile: ProfileInfo | null, choices: VaultChoices) {
+export async function editProfile(profile: ProfileInfo | null, vault: VaultChoices, source: FolderSource | null) {
   const dialog = node<HTMLDialogElement>("profile-editor");
   const { signal, closed } = modal(dialog);
   const fields = dialog.querySelector("fieldset")!;
   const input = node<HTMLInputElement>("profile-name");
   const error = dialog.querySelector<HTMLElement>("[role=alert]")!;
   node("editor-title").textContent = profile ? "Edit profile" : "New profile";
-  input.value = profile?.name ?? "";
+  const choices = source ? new Map([...vault].filter(([, file]) => file.parent && source.scope.has(file.parent))) : vault;
+  input.value = profile?.name ?? source?.folder.name ?? "";
+  const summary = node("source-summary");
+  summary.hidden = !source;
+  summary.textContent = source ? source.path + " · " + choices.size + (choices.size === 1 ? " item" : " items") +
+    " including subfolders. Later changes won’t sync." : "";
+  node("photo-hint").textContent = source
+    ? "Choose optional photos from this folder or its subfolders."
+    : "Choose optional photos from your vault.";
+  signal.addEventListener("abort", () => { summary.textContent = ""; }, { once: true });
   let saved: string | undefined;
   const photos = {
     avatar: profile?.avatar_id ? hex(profile.avatar_id) : null,
     cover: profile?.cover_id ? hex(profile.cover_id) : null,
   };
+  const crops = { avatar: profile?.avatar_crop ?? null, cover: profile?.cover_crop ?? null };
   for (const slot of ["avatar", "cover"] as const) {
     const preview = node(slot + "-preview");
     const clear = node<HTMLButtonElement>("clear-" + slot);
+    const adjust = node<HTMLButtonElement>("crop-" + slot);
     let current: AbortController | undefined;
-    function setPhoto(id: string | null) {
+    function setPhoto(id: string | null, crop: PhotoCrop | null) {
       current?.abort();
       photos[slot] = id;
+      crops[slot] = crop;
       preview.replaceChildren(icon(slot === "avatar" ? "profile" : "Images"));
-      clear.hidden = !id;
+      clear.hidden = adjust.hidden = !id;
       if (id) {
         current = new AbortController();
-        void renderPhoto(preview, id, choices, current.signal);
+        void renderPhoto(preview, id, crop, choices, current.signal);
       }
     }
-    setPhoto(photos[slot]);
+    async function adjustPhoto(id: string) {
+      const file = choices.get(id);
+      if (!file || signal.aborted || !isProfilePhoto(file.name)) return;
+      const crop = await cropPhoto(slot, id, fileType(file.name).mime!, photos[slot] === id ? crops[slot] : null);
+      if (crop && !signal.aborted) setPhoto(id, crop);
+    }
+    setPhoto(photos[slot], crops[slot]);
+    adjust.addEventListener("click", () => {
+      const id = photos[slot];
+      if (id) void adjustPhoto(id);
+    }, { signal });
     node("choose-" + slot).addEventListener("click", async () => {
       const [id] = await pickVaultFiles(choices);
-      if (id && !signal.aborted) setPhoto(id);
+      if (id) await adjustPhoto(id);
     }, { signal });
-    clear.addEventListener("click", () => setPhoto(null), { signal });
+    clear.addEventListener("click", () => setPhoto(null, null), { signal });
     signal.addEventListener("abort", () => {
       current?.abort();
       preview.replaceChildren();
@@ -232,6 +297,7 @@ export async function editProfile(profile: ProfileInfo | null, choices: VaultCho
       saved = await invoke<string>("vault_save_profile", {
         idHex: profile ? hex(profile.id) : null, name: input.value,
         avatarIdHex: photos.avatar, coverIdHex: photos.cover,
+        folderIdHex: source?.folder.id ?? null, avatarCrop: crops.avatar, coverCrop: crops.cover,
       });
       dialog.close();
     } catch (e) {

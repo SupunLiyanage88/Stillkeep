@@ -65,6 +65,7 @@
               <div class="actions">
                 <button id="new-folder" type="button" data-icon="newFolder" title="New folder" aria-label="New folder"><span>New folder</span></button>
                 <button id="new-profile" class="primary" type="button" data-icon="plus" hidden>New profile</button>
+                <button id="add-link" type="button" data-icon="Links" hidden>Add link</button>
                 <button id="add-to-profile" class="primary" type="button" data-icon="plus" hidden>Add from vault</button>
                 <div class="import-actions" id="import-actions">
                   <button id="import" class="primary" type="button" data-icon="plus">Import</button>
@@ -107,6 +108,7 @@
                 <h2 id="empty-title"></h2>
                 <p id="empty-detail"></p>
               </div>
+              <ul id="link-list" aria-label="Links"></ul>
               <ul id="files" aria-label="Files"></ul>
             </div>
           </div>
@@ -230,23 +232,95 @@
         </form>
       </dialog>
 
+      <dialog id="link-editor" aria-labelledby="link-title">
+        <form method="dialog" autocomplete="off">
+          <h2 id="link-title" data-icon="Links"><span>Add link</span></h2>
+          <fieldset>
+            <label for="link-name">Display name</label>
+            <input id="link-name" type="text" required maxlength="255" placeholder="Travel guide" spellcheck="false" autofocus />
+            <label for="link-url">URL</label>
+            <input id="link-url" type="url" required maxlength="8192" placeholder="https://example.com" autocapitalize="off" spellcheck="false" />
+            <fieldset id="link-profiles">
+              <legend>Show in profiles</legend>
+              <div></div>
+            </fieldset>
+            <p class="hint" id="link-hint"></p>
+            <p role="alert" data-error></p>
+            <div class="actions">
+              <button type="button" value="cancel">Cancel</button>
+              <button class="primary" type="submit">Save link</button>
+            </div>
+          </fieldset>
+        </form>
+      </dialog>
+
+      <dialog id="profile-source" aria-labelledby="source-title">
+        <form method="dialog">
+          <h2 id="source-title">New profile</h2>
+          <div id="source-options">
+            <button type="button" id="source-manual" data-icon="profile" autofocus>
+              <span>Manual<small>Start empty and add items from your vault.</small></span>
+            </button>
+            <button type="button" id="source-folder" data-icon="folder">
+              <span>From folder<small>Use a vault folder’s name and current contents.</small></span>
+            </button>
+          </div>
+          <div id="source-browser" hidden>
+            <p class="hint">Includes files in subfolders. Your folders stay in place.</p>
+            <input type="search" aria-label="Search folders" placeholder="Search folders" autocomplete="off" />
+            <div id="source-list"></div>
+            <p id="source-empty" role="status"></p>
+          </div>
+          <div class="actions">
+            <button type="button" id="source-back" hidden>Back</button>
+            <button type="button" value="cancel">Cancel</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="profile-crop" aria-labelledby="crop-title">
+        <form method="dialog">
+          <h2 id="crop-title"></h2>
+          <div id="crop-stage">
+            <div id="crop-frame" tabindex="0" aria-label="Photo position" aria-describedby="crop-hint"></div>
+          </div>
+          <p class="hint" id="crop-hint">Drag the image or use the arrow keys to position it.</p>
+          <div class="crop-controls">
+            <button type="button" id="crop-fit" aria-pressed="false">Fit</button>
+            <button type="button" id="crop-fill" aria-pressed="true">Fill</button>
+            <input type="range" id="crop-zoom" min="1" max="5" step="0.01" value="1" aria-label="Zoom" />
+            <output for="crop-zoom" id="crop-percent"></output>
+          </div>
+          <p role="alert" data-error></p>
+          <div class="actions">
+            <button type="button" value="cancel">Cancel</button>
+            <button type="submit" class="primary">Apply</button>
+          </div>
+        </form>
+      </dialog>
+
       <dialog id="profile-editor" aria-labelledby="editor-title">
         <h2 id="editor-title"></h2>
         <form method="dialog">
           <fieldset>
+            <p id="source-summary" class="hint" hidden></p>
             <label for="profile-name">Profile name</label>
             <input id="profile-name" required maxlength="255" autocomplete="off" autofocus />
-            <div class="photo-choice">
+            <div id="editor-art">
+              <span class="profile-cover" id="cover-preview" aria-hidden="true"></span>
               <span class="profile-avatar" id="avatar-preview" aria-hidden="true"></span>
+            </div>
+            <div class="photo-choice">
               <button type="button" id="choose-avatar">Profile picture</button>
+              <button type="button" id="crop-avatar" aria-label="Crop profile picture">Crop</button>
               <button type="button" id="clear-avatar" aria-label="Clear profile picture">Clear</button>
             </div>
             <div class="photo-choice">
-              <span class="profile-cover" id="cover-preview" aria-hidden="true"></span>
               <button type="button" id="choose-cover">Cover photo</button>
+              <button type="button" id="crop-cover" aria-label="Crop cover photo">Crop</button>
               <button type="button" id="clear-cover" aria-label="Clear cover photo">Clear</button>
             </div>
-            <p class="hint">Choose optional photos from your vault.</p>
+            <p class="hint" id="photo-hint"></p>
             <p role="alert" data-error></p>
             <div class="actions">
               <button type="button" value="cancel">Cancel</button>

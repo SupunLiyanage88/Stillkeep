@@ -35,7 +35,28 @@ impl VaultStore {
                 file_id BLOB NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
                 PRIMARY KEY (profile_id, file_id)
             );
-            CREATE INDEX IF NOT EXISTS profile_files_by_file ON profile_files(file_id);",
+            CREATE INDEX IF NOT EXISTS profile_files_by_file ON profile_files(file_id);
+            CREATE TABLE IF NOT EXISTS profile_crops (
+                profile_id BLOB NOT NULL REFERENCES profiles(profile_id) ON DELETE CASCADE,
+                slot TEXT NOT NULL CHECK (slot IN ('avatar', 'cover')),
+                file_id BLOB NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
+                x REAL NOT NULL CHECK (x BETWEEN 0 AND 1),
+                y REAL NOT NULL CHECK (y BETWEEN 0 AND 1),
+                zoom REAL NOT NULL CHECK (zoom BETWEEN 1 AND 5),
+                fit INTEGER NOT NULL CHECK (fit IN (0, 1)),
+                PRIMARY KEY (profile_id, slot)
+            );
+            CREATE TABLE IF NOT EXISTS links (
+                link_id BLOB PRIMARY KEY NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS profile_links (
+                profile_id BLOB NOT NULL REFERENCES profiles(profile_id) ON DELETE CASCADE,
+                link_id BLOB NOT NULL REFERENCES links(link_id) ON DELETE CASCADE,
+                PRIMARY KEY (profile_id, link_id)
+            );
+            CREATE INDEX IF NOT EXISTS profile_links_by_link ON profile_links(link_id);",
         )?;
         transaction.commit()?;
         Ok(())
